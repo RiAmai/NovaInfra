@@ -1,19 +1,21 @@
-# NovaInfra SqlitePool 模块文档
+# NovaInfra SqlitePool Module
 
-`NovaInfra::SqlitePool` 为 SQLite 提供一个线程安全的连接池。它固定采用一个独占 writer 和多个只读 reader，适合读多写少、需要明确事务边界的应用。连接和预编译语句都使用 RAII 管理。
+**English** | [简体中文](sqlite_pool.zh-CN.md)
 
-## 模块架构
+`NovaInfra::SqlitePool` is a thread-safe connection pool for SQLite. It always uses one exclusive writer and several read-only readers, which suits applications that read much more than they write and need clear transaction boundaries. Connections and prepared statements are managed with RAII.
+
+## Module architecture
 
 ```mermaid
 flowchart LR
-    App[应用线程]
+    App[Application threads]
     Pool[ConnectionPool]
-    Writer[独占 WriteConn]
-    Readers[ReadConn 槽位]
+    Writer[Exclusive WriteConn]
+    Readers[ReadConn slots]
     Lease[RAII lease]
     Statement[Statement]
     SQLite[SQLite / SQLCipher backend]
-    Health[健康检查线程]
+    Health[Health check thread]
 
     App --> Pool
     Pool --> Writer
@@ -23,54 +25,55 @@ flowchart LR
     Lease --> Statement
     Writer --> SQLite
     Readers --> SQLite
-    Health -->|SELECT 1，替换失效连接| Pool
+    Health -->|SELECT 1, replace failed connections| Pool
 ```
 
-### 组件职责与数据流
+### Components and data flow
 
-- `ConnectionPool` 创建数据库句柄、应用 PRAGMA/post-open 配置，并协调一个 writer 和多个 reader 槽位。
-- `WriteConn` 获得唯一写连接，负责写 SQL、事务和提交/回滚；`ReadConn` 从空闲槽位取得只读连接。
-- `Statement` 封装预编译语句、绑定参数和逐行读取；它通过共享 lease 延长底层连接的生命周期。
-- SQLite 后端可以是系统 SQLite、bundled SQLite 或 SQLCipher；加密配置通过 `PoolOptions::onPostOpen` 注入。
-- `PoolOptions::healthCheckIntervalMs` 大于零时启动后台健康检查线程，空闲连接探测失败会被替换。
+- `ConnectionPool` creates the database handles, applies the PRAGMA and post-open configuration, and coordinates one writer and several reader slots.
+- `WriteConn` holds the only write connection and runs write SQL, transactions, commits and rollbacks. `ReadConn` takes a read-only connection from an idle slot.
+- `Statement` wraps a prepared statement, parameter binding and row-by-row reading. It keeps the underlying connection alive through a shared lease.
+- The SQLite backend can be the system SQLite, a bundled SQLite or SQLCipher. The key is set through `PoolOptions::encryptionKey`, and the pool verifies that encryption is actually in effect.
+- When `PoolOptions::healthCheckIntervalMs` or `checkpointIntervalMs` is greater than zero, a background maintenance thread starts. The first replaces idle connections that fail the probe; the second runs a PASSIVE checkpoint periodically.
 
-### 并发、生命周期与失败处理
+### Concurrency, lifecycle and failure handling
 
-写连接是单槽位资源，调用 `write()` 的线程在其他写 lease 释放前阻塞；读连接按槽位并发，池满时
-`read()` 阻塞等待。连接对象不可复制，只能移动，析构自动释放 lease。事务只在 WriteConn 上执行，
-`transaction()` 负责 BEGIN/COMMIT，并在回调异常时自动 ROLLBACK。
+The write connection is a single-slot resource: a thread calling `write()` blocks until any other write lease is released. Read connections run concurrently, one per slot, and `read()` blocks when every slot is busy. Use `write(timeout)` / `read(timeout)` to bound the wait and `tryWrite()` /
+`tryRead()` to avoid waiting. Connection objects cannot be copied, only moved, and release their lease in the destructor. Transactions run only on a WriteConn, through the
+`Transaction` guard or `transaction()`.
 
-WAL、busy timeout、page cache 和额外 PRAGMA 在连接创建时应用。健康检查只处理空闲连接，避免与持有
-连接的业务操作并发使用同一个 SQLite handle；`lastHealthCheck()` 提供最近一次检查结果。
+When the last lease is released (the `WriteConn` and every `Statement` and `Transaction` created from it have been destroyed) and a transaction is still open on the connection, the pool rolls it back and reports it through `PoolOptions::onError`, so the next writer does not inherit it.
 
-### 依赖边界
+WAL, busy timeout, page cache and extra PRAGMAs are applied when a connection is created. Health checks only touch idle connections, so they never use a SQLite handle at the same time as application code holding that connection. `lastHealthCheck()` returns the result of the most recent check.
 
-`ConnectionPool` 析构时停止健康检查线程并等待其退出，随后释放连接。应用应让所有 ReadConn、WriteConn
-和 Statement 在池销毁前释放。SqlitePool 依赖 `NovaInfra::Core`、线程库和 SQLite 后端，不依赖 Logger、
-ThreadPool 或 EventBus。
+### Dependency boundaries
 
-## 构建与测试
+The `ConnectionPool` destructor stops the health check thread, waits for it to exit, and then releases the connections. The application should release every ReadConn, WriteConn
+and Statement before the pool is destroyed. SqlitePool depends on `NovaInfra::Core`, the thread library and the SQLite backend. It does not depend on Logger,
+ThreadPool or EventBus.
 
-启用模块并构建示例：
+## Build and test
+
+Enable the module and build the examples:
 
 ```bash
 cmake --preset linux-ninja-debug
 cmake --build --preset build-linux-ninja-debug -j2
 ```
 
-应用链接 `NovaInfra::SqlitePool`：
+Link the application against `NovaInfra::SqlitePool`:
 
 ```cmake
 find_package(NovaInfra CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE NovaInfra::SqlitePool)
 ```
 
-默认使用普通 SQLite。系统提供 SQLCipher 时，可在配置阶段设置 `-DSQLITE_BACKEND=sqlcipher`，然后通过 `PoolOptions::onPostOpen` 在每个连接打开后执行密钥配置。
+Plain SQLite is used by default. For encryption, see "Encryption (SQLCipher)" below.
 
-## 快速开始
+## Quick start
 
 ```cpp
-#include <sqlite_pool/connection_pool.h>
+#include <novainfra/sqlite_pool/connection_pool.h>
 
 #include <iostream>
 #include <string>
@@ -79,7 +82,7 @@ int main()
 {
     novainfra::sqlitepool::PoolOptions config;
     config.readConnections = 2;
-    config.pageCacheSize = -2048; // 每个连接最多约 2 MiB page cache，按需分配。
+    config.pageCacheSize = -2048; // Up to about 2 MiB of page cache per connection, allocated on demand.
     config.pragmas.emplace_back("foreign_keys=ON");
 
     novainfra::sqlitepool::ConnectionPool pool("notes.db", config);
@@ -105,41 +108,67 @@ int main()
 }
 ```
 
-完整示例位于 `modules/sqlite_pool/examples/sqlite_pool_example.cpp`。
+The complete example is in `modules/sqlite_pool/examples/sqlite_pool_example.cpp`.
 
-## 连接模型和并发语义
+## Connection model and concurrency
 
-- `ConnectionPool::write()` 获取唯一写连接。一个线程持有写连接时，其他线程会等待。
-- `ConnectionPool::read()` 从只读连接槽位中获取一个空闲连接。所有槽位忙时，调用线程会等待。
-- `readConnections == 0` 时，连接数默认为 `max(hardware_concurrency, 4)`。
-- `ReadConn` 和 `WriteConn` 只能移动，析构时自动释放 lease。
-- 从连接创建的 `Statement` 会继续持有对应 lease，因此语句可以在连接对象离开作用域后继续使用。
-- 不要在持有连接时执行无关的慢操作，否则会减少可用并发度。
+- `ConnectionPool::write()` acquires the only write connection. While one thread holds it, other threads wait.
+- A thread that calls `write()` again while it still holds a write lease (a `WriteConn`, `Statement` or `Transaction` that has not been destroyed)
+  gets `SqliteError(SQLITE_MISUSE)` instead of blocking on itself; `tryWrite()` returns empty. For example, do not call
+  `pool.optimize()` inside a `transaction()` callback. The check is based on the thread that acquired the write connection: if a `WriteConn` is handed to another
+  thread, the original thread gets the same error when it calls `write()` before the connection is released. In that case, wait for the task that took it over to finish before acquiring again.
+- `ConnectionPool::read()` takes an idle connection from the read-only slots. When all slots are busy, the calling thread waits.
+- `write(timeout)` and `read(timeout)` return `std::nullopt` on timeout; `tryWrite()` and `tryRead()` never wait.
+- A write lease can be released on any thread (for example, by handing a `Statement` to another thread to destroy).
+- When `readConnections == 0`, the number of connections defaults to `max(hardware_concurrency, 4)`.
+- `ReadConn` and `WriteConn` are move-only and release their lease in the destructor.
+- A `Statement` created from a connection keeps holding that lease, so the statement can still be used after the connection object goes out of scope.
+- Do not run unrelated slow work while holding a connection; it reduces the available concurrency.
 
-## 主要 API
+## Main API
 
 ### `ConnectionPool`
 
-| API | 作用 |
+| API | Purpose |
 | --- | --- |
-| `write()` | 获取独占写连接 |
-| `read()` | 获取一个只读连接 |
-| `readPoolSize()` | 返回只读连接槽位数量 |
-| `integrityCheck()` | 执行 `PRAGMA integrity_check`，失败时抛出异常 |
-| `optimize()` | 执行 `PRAGMA optimize` |
-| `checkpoint(mode)` | 在读连接空闲后执行 WAL checkpoint |
-| `checkHealth()` | 检查空闲连接并替换失效连接 |
-| `lastHealthCheck()` | 返回最近一次健康检查结果 |
+| `write()` / `write(timeout)` / `tryWrite()` | Acquire the exclusive write connection; the last two return `std::nullopt` on timeout or when busy |
+| `read()` / `read(timeout)` / `tryRead()` | Acquire a read-only connection |
+| `readPoolSize()` | Return the number of read-only slots |
+| `integrityCheck()` | Run `PRAGMA integrity_check`; throws on failure |
+| `optimize()` | Run `PRAGMA optimize` |
+| `checkpoint(mode[, timeout])` | Run a WAL checkpoint on the write connection; returns `CheckpointResult` |
+| `checkHealth()` | Check idle connections and replace failed ones |
+| `lastHealthCheck()` | Return the result of the most recent health check |
+| `healthCheckTotals()` | Return the cumulative results of all health checks since creation |
 
-### `ReadConn` 和 `WriteConn`
+### `ReadConn` and `WriteConn`
 
-`ReadConn` 提供 `query(sql)` 和 `prepare(sql)`。`WriteConn` 额外提供 `exec(sql)`、`begin()`、`commit()`、`rollback()` 和 `transaction(callback)`。
+`ReadConn` provides `query(sql)` and `prepare(sql)`. `WriteConn` also provides `exec(sql)`, `transaction(callback)`,
+`inTransaction()` and `rollback()`; `begin()` / `commit()` are deprecated.
 
-`transaction()` 执行 `BEGIN` 和 `COMMIT`；回调抛出异常时自动执行 `ROLLBACK`，然后重新抛出原异常。
+### Transactions
+
+```cpp
+auto writer = pool.write();
+novainfra::sqlitepool::Transaction tx(writer);  // BEGIN IMMEDIATE
+writer.exec("UPDATE accounts SET balance = balance - 10 WHERE id = 1");
+writer.exec("UPDATE accounts SET balance = balance + 10 WHERE id = 2");
+tx.commit();  // Without commit(), the destructor issues ROLLBACK
+```
+
+- The default is `TransactionMode::Immediate`, which takes the database write lock at BEGIN. A deferred transaction would only fail at its first write
+  if another process holds the lock. `Deferred` and `Exclusive` are also available.
+- If the connection already has a transaction, a new `Transaction` uses a SAVEPOINT (the mode is ignored): `commit()` runs RELEASE,
+  and rollback undoes only the changes made since that guard was opened. Guards must end in the reverse order of creation.
+- `transaction(callback)` is equivalent to running the callback inside a guard and committing. If the callback throws, the transaction is rolled back and the original exception is rethrown;
+  a nested call rolls back only the inner level.
+- `Transaction` holds the write lease and stays valid after the original `WriteConn` is moved or destroyed.
+- If `commit()` fails (for example with `SQLITE_BUSY`), the guard stays active and rolls back in its destructor. If SQLite has already rolled back on its own
+  (`SQLITE_FULL`, `SQLITE_IOERR` and so on), the destructor does not report another error.
 
 ### `Statement`
 
-语句支持位置参数和命名参数：
+Statements support positional and named parameters:
 
 ```cpp
 auto statement = writer.prepare(
@@ -149,62 +178,115 @@ statement.bind(":title", std::string("important"))
          .exec();
 ```
 
-常用操作包括：
+Common operations:
 
-- `exec()` 执行写语句并重置语句。
-- `query()` 返回拥有数据的 `RowSet`，每个字段以字符串保存。
-- `step()` 逐行处理结果，配合 `columnInt`、`columnInt64`、`columnDouble`、`columnText` 和 `columnNull`。
-- `columnTextView()` 返回 SQLite 内部文本的非拥有视图；该视图只在下一次 `step()`、`reset()` 或语句析构前有效。
+- `exec()` runs a write statement and resets it.
+- `query()` returns a `RowSet` that owns its data; every field is stored as a string.
+- `step()` processes results one row at a time, together with `columnInt`, `columnInt64`, `columnDouble`, `columnText` and `columnNull`.
+- `columnTextView()` returns a non-owning view of SQLite's internal text. The view is valid only until the next `step()`, `reset()` or the statement's destruction.
 
-需要降低逐行处理的分配时，优先使用 `step()` 和类型化列访问器；需要简单取得全部结果时使用 `query()`。
+To reduce allocations while processing rows, prefer `step()` and the typed column accessors. Use `query()` when you want all results at once.
 
-## 配置
+## Configuration
 
 ```cpp
 novainfra::sqlitepool::PoolOptions config;
 config.readConnections = 4;
-config.pageCacheSize = -16000;       // 负值表示 KiB
+config.pageCacheSize = -16000;       // Negative values are in KiB
 config.busyTimeoutMs = 5000;
 config.healthCheckIntervalMs = 30000;
 config.journalMode = "WAL";
+config.checkpointIntervalMs = 60000;
 config.pragmas.emplace_back("foreign_keys=ON");
+config.onError = [](int code, const std::string &message) {
+    // Problems that cannot be thrown to a caller, such as background errors or rollback of a leftover transaction
+};
 ```
 
-| 配置项 | 默认值 | 说明 |
+| Option | Default | Description |
 | --- | --- | --- |
-| `readConnections` | `0` | 自动选择 `max(硬件线程数, 4)` 个只读连接 |
-| `pageCacheSize` | `-8000` | SQLite page cache；负值按 KiB 解释 |
-| `busyTimeoutMs` | `5000` | SQLite 忙等待超时时间 |
-| `healthCheckIntervalMs` | `30000` | 后台健康检查间隔；`0` 表示禁用 |
-| `journalMode` | `WAL` | writer 使用的日志模式，通常保持 WAL |
-| `pragmas` | 空 | 应用于每个新连接的额外 PRAGMA 内容 |
-| `onPostOpen` | 空 | 每个连接打开后调用，参数表示 SQLite handle 和是否为 writer |
+| `readConnections` | `0` | Automatically use `max(hardware threads, 4)` read-only connections |
+| `pageCacheSize` | `-8000` | SQLite page cache; negative values are in KiB |
+| `busyTimeoutMs` | `5000` | SQLite busy timeout |
+| `healthCheckIntervalMs` | `30000` | Background health check interval; `0` disables it |
+| `journalMode` | `WAL` | Journal mode used by the writer, normally WAL; reported through `onError` if it does not take effect |
+| `walAutoCheckpointPages` | `1000` | Writer `PRAGMA wal_autocheckpoint`; `0` disables automatic checkpoints |
+| `journalSizeLimit` | `64 MiB` | Writer `PRAGMA journal_size_limit`; the WAL is truncated to this size after a reset; `-1` means no limit |
+| `checkpointIntervalMs` | `0` | Background PASSIVE checkpoint interval; `0` disables it |
+| `encryptionKey` | empty | SQLCipher key; see "Encryption" |
+| `pragmas` | empty | Extra PRAGMAs applied to every new connection |
+| `onPostOpen` | empty | Called after each connection opens (after the key, before the busy timeout and PRAGMAs); receives the SQLite handle and whether it is the writer |
+| `onError` | empty | Receives errors that cannot be thrown to a caller; writes to stderr when empty. Must not throw and must not acquire pool connections |
 
-WAL 通常能让读写并行进行。只有在明确了解 SQLite 日志模式影响时，才修改 `journalMode`。
+In WAL mode, reads and writes can usually run in parallel. Change `journalMode` only if you understand the effects of SQLite's journal modes.
 
-## 健康检查
+## WAL checkpoint
 
-默认情况下，连接池每 30 秒后台探测连接。探测使用 `SELECT 1`：
+`checkpoint(mode, timeout)` runs on the write connection and does not need every read slot to be idle:
+
+| Mode | Behavior |
+| --- | --- |
+| `SQLITE_CHECKPOINT_PASSIVE` (default) | Copies only frames not held by a reader's snapshot; does not wait for readers |
+| `FULL` / `RESTART` / `TRUNCATE` | Waits for readers to finish through SQLite's busy handler |
+
+Waiting for the write connection and waiting for readers share one timeout (default `busyTimeoutMs`). On timeout the call returns with `result.busy()` set instead of blocking
+forever. Other SQLite errors throw `SqliteError`. `CheckpointResult` also reports the number of WAL frames, `walFrames`, and the number of frames written back,
+`checkpointedFrames`.
+
+Long-running read transactions (or a `Statement` that has not been read to the end) keep the WAL growing. `checkpointIntervalMs` enables background
+PASSIVE checkpoints (a round is skipped while the writer is busy), and `journalSizeLimit` truncates the file after the WAL is reset.
+
+## Encryption (SQLCipher)
+
+Select the SQLCipher backend at configure time:
+
+```bash
+cmake -S . -B build -DNOVAINFRA_SQLITE_BACKEND=sqlcipher
+# Or: make configure fail when auto cannot find SQLCipher, instead of falling back to plaintext SQLite
+cmake -S . -B build -DNOVAINFRA_SQLITE_BACKEND=auto -DNOVAINFRA_SQLITE_REQUIRE_ENCRYPTION=ON
+```
+
+Then pass the key through `encryptionKey`:
+
+```cpp
+config.encryptionKey = loadKeyFromSecretStore();
+```
+
+The pool calls `sqlite3_key` right after each connection opens, then checks `PRAGMA cipher_version` and reads the schema once:
+
+- A key set on a non-SQLCipher build: the constructor throws `SqliteError(SQLITE_MISUSE)` before the database file is created.
+- The linked library is not SQLCipher (`cipher_version` is empty): the pool refuses to open.
+- A wrong key: the constructor throws `SqliteError`.
+
+Error messages never contain the key. Do not run `PRAGMA key` in `onPostOpen`: if plain SQLite is linked, it is silently ignored
+and the data is written in plaintext.
+
+## Health checks
+
+By default the pool probes connections in the background with `SELECT 1` every 30 seconds. You can also call `checkHealth()` manually:
 
 ```cpp
 auto result = pool.checkHealth();
 if (result.failed != 0) {
-    // 记录无法重建的连接数量
+    // Record the number of connections that could not be rebuilt
 }
 auto latest = pool.lastHealthCheck();
 ```
 
-`HealthCheckResult` 包含 `checked`、`healthy`、`replaced`、`failed` 和 `skippedBusy`。正在使用的 reader 会被跳过；正在执行写操作时，writer 也不会被健康检查强行抢占。失效连接会关闭并尝试按原配置重建，重建失败的槽位会在后续检查中继续重试。
+`HealthCheckResult` contains `checked`, `healthy`, `replaced`, `failed` and `skippedBusy`. Health checks skip readers that are in use,
+and never preempt the writer while it is writing. A failed connection is closed and rebuilt with the original configuration; a slot that cannot be rebuilt is
+retried in later checks. `lastHealthCheck()` keeps only the most recent round, so monitoring should use the cumulative `healthCheckTotals()`. A background check that
+cannot rebuild a connection also reports it through `onError`.
 
-不需要后台监控时设置：
+If you do not need background monitoring, set:
 
 ```cpp
 config.healthCheckIntervalMs = 0;
 ```
 
-## 错误处理和生命周期
+## Errors and lifecycle
 
-SQLite 操作失败会抛出 `novainfra::sqlitepool::SqliteError`，可通过 `code()` 读取 SQLite 错误码：
+A failed SQLite operation throws `novainfra::sqlitepool::SqliteError`; `code()` returns the SQLite error code:
 
 ```cpp
 try {
@@ -214,23 +296,25 @@ try {
 }
 ```
 
-连接池析构时会停止健康检查线程并关闭连接。应用应保证连接池的生命周期覆盖所有使用它的线程；不要在连接池析构后继续使用遗留的连接或语句。
+The pool destructor stops the health check thread and closes the connections. The application must keep the pool alive for as long as any thread uses it, and must not use leftover connections or statements after the pool is destroyed.
 
-## 生产使用建议
+## Production recommendations
 
-1. 使用 WAL，并把写事务控制在较小范围内。
-2. 根据实际并发和查询耗时设置 reader 数量，不要盲目增大。
-3. 让 `ReadConn`、`WriteConn` 和 `Statement` 尽快离开作用域。
-4. 大结果集使用 `step()`，避免一次性构造完整 `RowSet`。
-5. 启用健康检查，并监控 `failed` 和 `replaced` 计数。
-6. 定期在维护窗口调用 `integrityCheck()`、`optimize()` 和 `checkpoint()`。
+1. Use WAL and keep write transactions small.
+2. Set the number of readers from your actual concurrency and query times; do not just keep increasing it.
+3. Let `ReadConn`, `WriteConn` and `Statement` go out of scope as soon as possible.
+4. Use `step()` for large result sets instead of building a complete `RowSet` at once.
+5. Enable health checks and monitor the `failed` and `replaced` counters.
+6. Call `integrityCheck()` and `optimize()` regularly in a maintenance window. Control the WAL size with `checkpointIntervalMs` or periodic
+   `checkpoint()` calls, and check `CheckpointResult::busy()`.
+7. Configure `onError` and connect it to logging or monitoring. A rollback of a leftover transaction means a caller forgot to commit.
 
-## 长期运行服务的容量设置
+## Capacity settings for long-running services
 
-生产环境显式设置 reader 数和每连接 cache。默认 reader 为 `max(hardware_concurrency, 4)`，加上一个 writer；默认 `pageCacheSize=-8000` 的单位是 KiB。64 核机器共 65 个连接，配置的 page cache 预算约 508 MiB，实际按需分配，另有语句、结果集和 mmap 等内存。
+In production, set the number of readers and the per-connection cache explicitly. The default reader count is `max(hardware_concurrency, 4)`, plus one writer; the default `pageCacheSize=-8000` is in KiB. With the defaults, a 64-core machine has 65 connections and a page cache budget of about 508 MiB (allocated on demand), plus memory for statements, result sets, mmap and so on.
 
-健康检查逐个预留空闲读槽位，再在锁外执行 probe、重开连接和 `onPostOpen`，其他槽位仍可借用或归还。`onPostOpen` 不应重入 `checkHealth()` 或等待同一预留槽位。
+A health check reserves idle read slots one at a time, then runs the probe, reopens the connection and calls `onPostOpen` outside the lock, so other slots can still be borrowed or returned meanwhile. `onPostOpen` must not re-enter `checkHealth()` or wait for the slot that is reserved.
 
-`query()` 的 `RowSet` 会把全部行列物化为字符串；浮点值按 `max_digits10` 输出以保留 double 往返精度，文本形式可能包含指数且不再固定六位小数。大结果优先使用 `prepare()`、`step()` 和 `columnInt64/Double/TextView()` 流式读取；NULL 和空字符串需要用 typed API 的 `columnNull()` 区分。
+The `RowSet` returned by `query()` materializes every row and column as a string. Floating-point values are written with `max_digits10` so that a double round-trips exactly; the text may use an exponent and no longer has a fixed six decimal places. For large result sets, prefer streaming with `prepare()`, `step()` and `columnInt64/Double/TextView()`. To tell NULL from an empty string, use `columnNull()` from the typed API.
 
-基准的 `batch-mean p95` 是多次批量平均值的分位数。新增逐次 SELECT 查询测量输出真实操作 P50/P95/P99；这些计时包含时钟和结果物化开销，峰值 RSS 为整个进程的历史最高值。
+In the benchmark output, `batch-mean p95` is a percentile of per-batch average times. The per-SELECT measurement reports the P50/P95/P99 of single operations, and its timing includes the clock and result materialization overhead. Peak RSS is the highest value reached by the whole process.

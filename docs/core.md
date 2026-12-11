@@ -1,19 +1,22 @@
-# NovaInfra Core 模块文档
+# NovaInfra Core Module
 
-`NovaInfra::Core` 是 NovaInfra 的 header-only 基础层。它不创建线程、不持有进程级服务，也不依赖
-Logger、ThreadPool 或其他上层模块；其职责是为所有模块提供一致的类型、编译宏、平台辅助函数、
-断言和基础队列实现。
+**English** | [简体中文](core.zh-CN.md)
 
-## 模块架构
+`NovaInfra::Core` is NovaInfra's header-only foundation layer. It gives every module the same
+types, compile-time macros, platform helpers, assertions and basic queues. It creates no threads,
+owns no process-wide services, and does not depend on Logger, ThreadPool or any other higher-level
+module.
+
+## Module architecture
 
 ```mermaid
 flowchart TB
     Core[NovaInfra::Core]
-    Types[公共类型与命名空间]
-    Macros[编译宏与异常适配]
-    Queues[队列组件]
-    Platform[Linux 平台工具]
-    Assert[断言与错误终止]
+    Types[Common types and namespaces]
+    Macros[Compile-time macros and exception adapters]
+    Queues[Queues]
+    Platform[Linux platform utilities]
+    Assert[Assertions and fatal errors]
 
     Core --> Types
     Core --> Macros
@@ -28,38 +31,41 @@ flowchart TB
     Config[Config] --> Core
 ```
 
-### 组件职责与数据流
+### Components
 
-- `core/namespace.h`、`core/types.h` 和 `core/version.h` 提供命名空间、整数别名、字节缓冲区、时间点、任务和版本信息。
-- `core/macros.h` 统一 `NOVAINFRA_NOEXCEPT`、异常捕获、不可复制/移动声明和编译期特性，使模块可以共享 `NOVAINFRA_NO_EXCEPTIONS` 构建约定。
-- `core/mpmc_blocking_queue.h` 提供多生产者、多消费者队列，支持阻塞、非阻塞、有界入队和丢弃/覆盖统计。
-- `core/circular_queue.h` 提供固定容量的环形缓冲，满载时覆盖最旧元素，主要用于日志 backtrace 等保留最近数据的场景。
-- `core/os_utils.h` 提供文件、目录、终端、线程 ID、时间和平台 I/O 辅助函数。
-- `core/assert.h` 和 `core/singleton.h` 提供断言失败处理及轻量的进程内单例辅助。
+- `novainfra/core/namespace.h`, `novainfra/core/types.h` and `novainfra/core/version.h` provide the namespaces, integer aliases, byte buffers, time points, task types and version information.
+- `novainfra/core/macros.h` defines `NOVAINFRA_NOEXCEPT`, exception-catching helpers, non-copyable/non-movable declarations and compiler feature checks, so all modules follow the same `NOVAINFRA_NO_EXCEPTIONS` build convention.
+- `novainfra/core/mpmc_blocking_queue.h` is a multi-producer, multi-consumer queue with blocking, non-blocking and bounded enqueue, and counters for dropped and overwritten items.
+- `novainfra/core/circular_queue.h` is a fixed-capacity ring buffer that overwrites the oldest element when full. It keeps recent data, for example the log backtrace.
+- `novainfra/core/os_utils.h` has helpers for files, directories, terminals, thread IDs, time and platform I/O.
+- `novainfra/core/assert.h` and `novainfra/core/singleton.h` handle assertion failures and provide a lightweight in-process singleton helper.
 
-### 并发、生命周期与失败处理
+### Concurrency, lifecycle and failure handling
 
-Core 的队列自身使用互斥量、条件变量和原子计数保护状态，但不拥有 worker。调用方负责决定队列
-由哪个线程消费、何时停止生产以及如何处理关闭时的剩余元素。`CircularQueue` 不是线程安全容器，
-需要由外部串行化访问。
+Core's queues protect their state with a mutex, condition variables and atomic counters, but they
+own no workers. The caller decides which thread consumes a queue, when producers stop, and what
+happens to elements left at shutdown. `CircularQueue` is not thread-safe; callers must serialize
+access to it.
 
-Core 中的工具函数和类型别名不管理业务资源。上层模块通过 RAII 对象管理连接、任务、订阅和线程，
-这样 Core 只承担通用机制，不引入跨模块生命周期依赖。
+Core's helpers and type aliases do not manage application resources. Higher-level modules manage
+connections, tasks, subscriptions and threads with RAII objects, so Core adds no lifecycle
+dependencies between modules.
 
-### 依赖边界
+### Dependency boundary
 
-Core 只依赖 C++17 标准库和 Linux 平台接口。上层模块可以直接链接 `NovaInfra::Core`；Core 不反向依赖
-任何上层 target，也不提供全局 executor、日志器或配置中心。
+Core depends only on the C++17 standard library and Linux platform interfaces. Higher-level modules
+can link `NovaInfra::Core` directly. Core never depends on a higher-level target and provides no
+global executor, logger or configuration service.
 
-## 构建与测试
+## Build and usage
 
-### 构建与使用
-
-`NovaInfra::Core` 是接口库，安装时只复制头文件并导出 CMake target：
+`NovaInfra::Core` is an interface library. Installing it copies the headers and exports a CMake
+target:
 
 ```cmake
 find_package(NovaInfra CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE NovaInfra::Core)
 ```
 
-通常应用不需要单独链接 Core，因为其他 NovaInfra 模块会传递其 include path 和 Core 依赖。
+Applications rarely need to link Core on its own: linking any other NovaInfra module brings in
+Core's include path and dependencies as well.

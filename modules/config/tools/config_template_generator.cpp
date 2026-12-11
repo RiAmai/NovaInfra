@@ -1,4 +1,4 @@
-#include <config/config.h>
+#include <novainfra/config/config.h>
 
 #include <fstream>
 #include <iostream>

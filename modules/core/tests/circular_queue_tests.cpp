@@ -1,4 +1,4 @@
-#include <core/circular_queue.h>
+#include <novainfra/core/circular_queue.h>
 
 #include <gtest/gtest.h>
 
@@ -229,6 +229,7 @@ TEST(CircularQueue, FrontMutability)
 #ifndef NOVAINFRA_NO_EXCEPTIONS
 TEST(CircularQueue, RejectsCapacityOverflow)
 {
-    EXPECT_THROW(CircularQueue<int>(std::numeric_limits<std::size_t>::max()), std::length_error);
+    // Extra parentheses: without them Clang parses the statement as a declaration.
+    EXPECT_THROW((CircularQueue<int>(std::numeric_limits<std::size_t>::max())), std::length_error);
 }
 #endif

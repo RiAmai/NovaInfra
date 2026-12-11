@@ -1,4 +1,4 @@
-#include <thread_pool/thread_pool.h>
+#include <novainfra/thread_pool/thread_pool.h>
 #include "../../../benchmarks/metrics.h"
 
 #include <algorithm>

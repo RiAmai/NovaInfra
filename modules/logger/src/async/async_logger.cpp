@@ -1,4 +1,4 @@
-#include <logger/async/async_logger.h>
+#include <novainfra/logger/async/async_logger.h>
 
 #include <cstdio>
 #include <exception>
@@ -85,6 +85,36 @@ void AsyncLogger::_flush()
         errHandler("async flush: worker thread doesn't exist anymore");
     }
     NOVAINFRA_LOG_DETAIL_CATCH(SourceLocation())
+}
+
+void AsyncLogger::setFormatter(std::unique_ptr<formatters::IFormatter> formatter)
+{
+    if (!formatter) {
+        NOVAINFRA_THROW(std::invalid_argument("Logger formatter must not be null"));
+    }
+    // std::function needs a copyable capture.
+    std::shared_ptr<formatters::IFormatter> shared(std::move(formatter));
+    postControl([shared](AsyncLogger &logger) { logger.applyFormatter(shared->clone()); });
+}
+
+void AsyncLogger::configureSinks(std::function<void(const std::vector<sinks::SinkPtr> &)> update)
+{
+    if (!update) {
+        NOVAINFRA_THROW(std::invalid_argument("AsyncLogger sink update must not be empty"));
+    }
+    postControl([update = std::move(update)](AsyncLogger &logger) { update(logger.sinks_); });
+}
+
+void AsyncLogger::postControl(detail::AsyncControl work)
+{
+    auto self = weak_from_this().lock();
+    auto worker = worker_.lock();
+    if (!self || !worker) {
+        // No backend can be touching the sinks: apply in place.
+        work(*this);
+        return;
+    }
+    worker->postControl(std::move(self), std::move(work));
 }
 
 void AsyncLogger::backendSinkIt(const detail::LogMsg &incomingLogMsg)

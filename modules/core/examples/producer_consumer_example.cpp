@@ -1,4 +1,4 @@
-#include <core/mpmc_blocking_queue.h>
+#include <novainfra/core/mpmc_blocking_queue.h>
 
 #include <chrono>
 #include <iostream>

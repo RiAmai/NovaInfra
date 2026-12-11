@@ -1,35 +1,64 @@
-#include <core/circular_queue.h>
+#include <novainfra/core/build_config.h>
+#include <novainfra/core/circular_queue.h>
+#include <novainfra/core/version.h>
 #ifdef CONSUMER_LOGGER
-#  include <logger/logger.h>
+#  include <novainfra/logger/factories/async_factory.h>
+#  include <novainfra/logger/log.h>
+#  include <novainfra/logger/logger.h>
+#  include <novainfra/logger/macros.h>
+#  include <novainfra/logger/sinks/console_sink.h>
+#  include <memory>
+#  include <mutex>
+#  include <string>
 #endif
 #ifdef CONSUMER_CONFIG
-#  include <config/config.h>
+#  include <novainfra/config/config.h>
 #endif
 #ifdef CONSUMER_THREADPOOL
-#  include <thread_pool/thread_pool.h>
+#  include <novainfra/thread_pool/thread_pool.h>
 #endif
 #ifdef CONSUMER_SQLITEPOOL
-#  include <sqlite_pool/connection_pool.h>
+#  include <novainfra/sqlite_pool/connection_pool.h>
 #  include <filesystem>
 #  include <unistd.h>
 #endif
 #ifdef CONSUMER_EVENTBUS
-#  include <event_bus/event_bus.h>
+#  include <novainfra/event_bus/event_bus.h>
 #endif
 #ifdef CONSUMER_STATEMACHINE
-#  include <state_machine/runtime.h>
-#  include <state_machine/state_machine.h>
+#  include <novainfra/state_machine/runtime.h>
+#  include <novainfra/state_machine/state_machine.h>
 #endif
+
+#include <cstring>
 
 int main()
 {
+    // The generated version header must agree with the CMake package version.
+    if (std::strcmp(NOVAINFRA_VERSION_STRING, EXPECTED_NOVAINFRA_VERSION) != 0 ||
+        novainfra::core::majorVersion() != NOVAINFRA_VERSION_MAJOR)
+        return 10;
+
     novainfra::CircularQueue<int> queue(1);
     queue.pushBack(7);
     if (queue.front() != 7)
         return 1;
 #ifdef CONSUMER_LOGGER
-    novainfra::log::Logger logger("installed-consumer");
-    logger.info("value {}", queue.front());
+    {
+        auto sink = std::make_shared<novainfra::log::sinks::ConsoleOutSink<std::mutex>>();
+        auto logger = std::make_shared<novainfra::log::Logger>("installed-consumer", sink);
+        novainfra::log::setDefaultLogger(logger);
+        const std::string format = "installed-consumer-{}";
+        NOVAINFRA_LOGGER_INFO(logger, format, queue.front());
+        NOVAINFRA_LOG_INFO(format, "global-ok");
+
+        novainfra::log::setWorker(std::make_shared<novainfra::log::async::AsyncLogThreadPool>(8, 2));
+        auto asyncLogger =
+            novainfra::log::factories::createConsoleLoggerMt<novainfra::log::factories::AsyncFactory>(
+                "installed-consumer-async");
+        asyncLogger->info(format, "async-ok");
+        novainfra::log::shutdown();
+    }
 #endif
 #ifdef CONSUMER_CONFIG
     novainfra::config::Schema schema;

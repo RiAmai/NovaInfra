@@ -1,28 +1,34 @@
-#include <config/value.h>
+#include <novainfra/config/value.h>
 
-#include <sstream>
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <sstream>
 
 NOVAINFRA_NAMESPACE_BEGIN
 namespace config {
 
 namespace {
-std::vector<std::string> parts(const std::string &path)
+// Calls visit(segment, last) for each nonempty '.'-separated segment of path,
+// stopping early when visit returns false. Does not allocate.
+template <typename Visit>
+void forEachSegment(std::string_view path, Visit visit)
 {
-    std::vector<std::string> result;
-    std::size_t start = 0;
-    while (start <= path.size()) {
-        const auto end = path.find('.', start);
-        const auto part = path.substr(start, end == std::string::npos ? end : end - start);
-        if (!part.empty())
-            result.push_back(part);
-        if (end == std::string::npos)
-            break;
-        start = end + 1;
+    while (!path.empty()) {
+        const auto end = path.find('.');
+        const auto segment = path.substr(0, end);
+        path.remove_prefix(end == std::string_view::npos ? path.size() : end + 1);
+        if (segment.empty())
+            continue;
+        bool last = true;
+        for (const char c : path)
+            if (c != '.') {
+                last = false;
+                break;
+            }
+        if (!visit(segment, last))
+            return;
     }
-    return result;
 }
 
 void quote(std::ostringstream &out, const std::string &text)
@@ -66,19 +72,19 @@ void dumpValue(std::ostringstream &out, const Value &value, bool redact)
 {
     if (std::holds_alternative<std::monostate>(value.storage()))
         out << "null";
-    else if (const auto p = std::get_if<bool>(&value.storage()))
-        out << (*p ? "true" : "false");
-    else if (const auto p = std::get_if<std::int64_t>(&value.storage()))
-        out << *p;
-    else if (const auto p = std::get_if<std::uint64_t>(&value.storage()))
-        out << *p;
-    else if (const auto p = std::get_if<double>(&value.storage()))
-        out << *p;
-    else if (const auto p = std::get_if<std::string>(&value.storage())) {
+    else if (const auto bp = std::get_if<bool>(&value.storage()))
+        out << (*bp ? "true" : "false");
+    else if (const auto ip = std::get_if<std::int64_t>(&value.storage()))
+        out << *ip;
+    else if (const auto up = std::get_if<std::uint64_t>(&value.storage()))
+        out << *up;
+    else if (const auto dp = std::get_if<double>(&value.storage()))
+        out << *dp;
+    else if (const auto sp = std::get_if<std::string>(&value.storage())) {
         if (redact)
             out << "\"<redacted>\"";
         else
-            quote(out, *p);
+            quote(out, *sp);
     } else if (const auto p = std::get_if<Value::Array>(&value.storage())) {
         out << '[';
         for (std::size_t i = 0; i < p->size(); ++i) {
@@ -131,45 +137,45 @@ bool Value::isScalar() const NOVAINFRA_NOEXCEPT
     return type() != Type::ARRAY && type() != Type::OBJECT;
 }
 
-const Value *Value::find(const std::string &path) const NOVAINFRA_NOEXCEPT
+const Value *Value::find(std::string_view path) const NOVAINFRA_NOEXCEPT
 {
     const Value *current = this;
-    for (const auto &part : parts(path)) {
+    forEachSegment(path, [&](std::string_view segment, bool) {
         const auto object = std::get_if<Object>(&current->storage_);
-        if (!object)
-            return nullptr;
-        const auto found = object->find(part);
-        if (found == object->end())
-            return nullptr;
-        current = &found->second;
-    }
+        const auto found = object ? object->find(segment) : Object::const_iterator{};
+        current = object && found != object->end() ? &found->second : nullptr;
+        return current != nullptr;
+    });
     return current;
 }
 
-Value *Value::find(const std::string &path) NOVAINFRA_NOEXCEPT
+Value *Value::find(std::string_view path) NOVAINFRA_NOEXCEPT
 {
     return const_cast<Value *>(static_cast<const Value &>(*this).find(path));
 }
 
-const Value &Value::at(const std::string &path) const
+const Value &Value::at(std::string_view path) const
 {
     const auto *value = find(path);
     static const Value empty;
     return value ? *value : empty;
 }
 
-Value &Value::operator[](const std::string &path)
+Value &Value::operator[](std::string_view path)
 {
-    auto names = parts(path);
     if (!std::holds_alternative<Object>(storage_))
         storage_ = Object{};
     Value *current = this;
-    for (const auto &name : names) {
+    forEachSegment(path, [&](std::string_view segment, bool last) {
         auto &object = std::get<Object>(current->storage_);
-        current = &object[name];
-        if (&name != &names.back() && !std::holds_alternative<Object>(current->storage_))
+        auto found = object.find(segment);
+        if (found == object.end())
+            found = object.emplace(std::string(segment), Value{}).first;
+        current = &found->second;
+        if (!last && !std::holds_alternative<Object>(current->storage_))
             current->storage_ = Object{};
-    }
+        return true;
+    });
     return *current;
 }
 

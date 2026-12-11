@@ -1,4 +1,4 @@
-#include <logger/registry.h>
+#include <novainfra/logger/registry.h>
 
 int main()
 {

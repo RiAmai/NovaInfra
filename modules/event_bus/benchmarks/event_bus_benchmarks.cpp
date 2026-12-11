@@ -1,7 +1,7 @@
-#include <event_bus/event_bus.h>
+#include <novainfra/event_bus/event_bus.h>
 #include "../../../benchmarks/metrics.h"
 #ifdef NOVAINFRA_BENCHMARK_THREAD_POOL
-#  include <thread_pool/thread_pool.h>
+#  include <novainfra/thread_pool/thread_pool.h>
 #endif
 #include <cstdlib>
 

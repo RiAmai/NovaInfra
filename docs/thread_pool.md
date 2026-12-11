@@ -1,18 +1,20 @@
-# NovaInfra ThreadPool 模块文档
+# NovaInfra ThreadPool Module
 
-`NovaInfra::ThreadPool` 是一个面向 C++17 应用的固定 worker 数量、有界队列线程池。
+**English** | [简体中文](thread_pool.zh-CN.md)
 
-## 模块架构
+`NovaInfra::ThreadPool` is a thread pool for C++17 applications with a fixed number of workers and a bounded task queue.
+
+## Module architecture
 
 ```mermaid
 flowchart LR
-    Caller[调用方]
+    Caller[Caller]
     API[submit / post / trySubmit / tryPost]
-    Task[类型擦除 Task]
-    Queue[有界等待队列]
-    Workers[固定数量 Worker]
+    Task[Type-erased Task]
+    Queue[Bounded wait queue]
+    Workers[Fixed worker set]
     Future[std::future]
-    Errors[任务异常 / Worker 故障]
+    Errors[Task exceptions / worker failures]
     State[accepting / healthy / shutdown]
 
     Caller --> API --> Task --> Queue --> Workers
@@ -23,33 +25,37 @@ flowchart LR
     Caller --> State
 ```
 
-### 组件职责与数据流
+### Component responsibilities and data flow
 
-- `ThreadPool` 根据 `ThreadPoolOptions` 创建固定数量 worker 和有界等待队列。
-- `submit()` 把可调用对象封装为 `packaged_task`，返回保存结果或异常的 `future`；`post()` 用于 fire-and-forget 任务。
-- `trySubmit()`/`tryPost()` 在队列满或停止接收时立即返回，阻塞版本则等待队列空间。
-- worker 从队列取出类型擦除 Task，执行后更新 active/idle 统计并继续消费；队列容量不包含正在执行的任务。
-- 左值参数以引用保存，右值参数移动保存；调用方必须保证被引用对象在任务完成前仍然有效。
+- `ThreadPool` creates a fixed number of workers and a bounded wait queue from `ThreadPoolOptions`.
+- `submit()` wraps the callable in a `packaged_task` and returns a `future` that holds the result or the exception; `post()` is for fire-and-forget tasks.
+- `trySubmit()`/`tryPost()` return immediately when the queue is full or the pool has stopped accepting tasks; the blocking versions wait for queue space.
+- A worker takes a type-erased Task from the queue, runs it, updates the active/idle statistics and keeps consuming; the queue capacity does not include running tasks.
+- As with `std::thread`/`std::async`, the callable and its arguments are copied by value (rvalues moved) into the task and invoked as rvalues on the worker; once the submit call returns, the task no longer refers to any of the caller's objects. Use `std::ref`/`std::cref` explicitly when you need reference semantics.
 
-### 并发、生命周期与失败处理
+### Concurrency, lifecycle and failure handling
 
-队列、接受状态、活动任务数和故障信息由互斥量、条件变量和状态字段保护。worker 内的用户任务异常
-只影响当前任务：`submit()` 通过 future 重新抛出，`post()` 交给 `onUnhandledException`。worker 内部
-故障会使池进入 unhealthy 状态并停止接受新任务，已开始任务继续运行，剩余 worker 尽量 drain 队列。
+The queue, the accepting state, the active task count and the failure information are protected by a
+mutex, condition variables and state fields. An exception from a user task on a worker affects only that
+task: `submit()` rethrows it through the future, and `post()` hands it to `onUnhandledException`. An
+internal worker failure puts the pool into the unhealthy state and stops it accepting new tasks; tasks
+that have started keep running, and the remaining workers try to drain the queue.
 
-`shutdown()` 先停止接收新任务，再等待已接受任务完成并 join 所有 worker；析构执行相同的 drain 语义。
-`waitIdle()` 只等待调用时已接受的任务全部结束。worker 内不能调用阻塞提交、`waitIdle()` 或 `shutdown()`，
-否则会触发死锁保护或终止流程。
+`shutdown()` first stops accepting new tasks, then waits for accepted tasks to finish and joins all
+workers; the destructor has the same drain semantics. `waitIdle()` waits only for the tasks accepted at
+the time of the call. A worker must not call a blocking submit, `waitIdle()` or `shutdown()`; doing so
+triggers the deadlock guard or terminates the process.
 
-### 依赖边界
+### Dependency boundaries
 
-ThreadPool 依赖 `NovaInfra::Core` 和 C++ 线程库，不依赖 EventBus、StateMachine 或 Logger。其他模块通过
-`tryPost` 注入 ThreadPool 时，必须自行处理队列满和池关闭返回值。
+ThreadPool depends on `NovaInfra::Core` and the C++ threads library, not on EventBus, StateMachine or
+Logger. Modules that inject a ThreadPool through `tryPost` must handle the queue-full and pool-closed
+return values themselves.
 
-## 快速开始
+## Quick start
 
 ```cpp
-#include <thread_pool/thread_pool.h>
+#include <novainfra/thread_pool/thread_pool.h>
 
 novainfra::threadpool::ThreadPoolOptions options;
 options.workerCount = 4;
@@ -61,44 +67,65 @@ pool.post([] { /* background work */ });
 assert(result.get() == 42);
 ```
 
-当有界队列已满时，`submit` 和 `post` 会施加背压并等待队列出现空闲位置。
-`queueCapacity` 只限制排队等待的任务，不包含 worker 正在执行的任务。
-对应的 `trySubmit` 和 `tryPost` 版本不会阻塞；队列没有空间时分别返回 `std::nullopt` 和 `false`。
-在线程池关闭后提交任务会抛出 `std::runtime_error`；非阻塞版本则通过返回值报告失败。
+When the bounded queue is full, `submit` and `post` apply backpressure and wait for a free slot.
+`queueCapacity` limits only tasks waiting in the queue, not tasks a worker is running.
+The `trySubmit` and `tryPost` versions never block; when the queue has no space they return `std::nullopt` and `false` respectively.
+Submitting after the pool has shut down throws `std::runtime_error`; the non-blocking versions report the failure through their return value.
 
-任务参数的值类别会被保留：右值参数会移动到任务中，左值参数会以引用方式传递。调用方必须保证
-左值对象在线程执行完成前保持有效，并自行保证并发访问安全；需要显式引用语义时可以使用 `std::ref`
-或 `std::cref`。
+Task arguments follow `std::thread`/`std::async`: the callable and its arguments are copied by value
+into the task (rvalues are moved) and invoked as rvalues on the worker. The caller's local variables can
+therefore be destroyed as soon as the submit call returns; for example, the common executor adapter
+`[&pool](std::function<void()> task) { return pool.tryPost(task); }` is safe.
 
-`submit` 会将任务异常保存到返回的 `std::future` 中，并由调用方通过 `get()` 重新抛出。
-`post` 产生的异常会传递给 `ThreadPoolOptions::onUnhandledException`；如果没有配置异常处理器，
-线程池会将诊断信息写入 `stderr`，对应的 worker 仍可以继续执行后续任务。
+To modify a caller's object from a task, pass `std::ref(x)` or `std::cref(x)` explicitly; the caller must
+keep the object alive until the task finishes and make concurrent access safe. If the callable takes a
+non-const reference and the caller passes a plain lvalue, compilation fails with an explanatory message,
+so a task cannot silently modify a copy:
 
-线程池析构时会执行 drain shutdown，等待已经接受的任务完成。显式调用 `shutdown()` 是幂等的，
-会拒绝新任务，并等待所有已接受的任务执行完成。
-不能从本线程池的 worker 任务中调用 `shutdown()`；当前实现会输出诊断并调用 `std::terminate()`。
+```cpp
+int counter = 0;
+pool.submit([](int value) { return value + 1; }, counter);  // copies counter
+pool.submit([](int &value) { ++value; }, std::ref(counter)); // explicit reference
+// pool.submit([](int &value) { ++value; }, counter);       // compile error: needs std::ref
+```
 
-`waitIdle()` 会等待任务队列为空且当前没有正在执行的任务。它只覆盖等待开始时已经接受的任务；
-如果其他生产者随后继续提交，`waitIdle()` 返回后仍可能有新任务。需要完整排空时，应先停止生产者，
-再调用 `shutdown()`。不能在线程池自身的 worker 任务中调用 `waitIdle()`，否则可能产生死锁；这种调用
-会抛出 `std::logic_error`。
+Move-only arguments (such as `std::unique_ptr`) must be passed as rvalues.
 
-线程池 worker 在队列已满时不能调用阻塞版本的 `post` 或 `submit`，否则会因为所有 worker 相互等待而
-死锁；这种调用会立即抛出 `std::logic_error`。worker 内应优先使用 `tryPost` 或 `trySubmit`，并处理
-队列已满的返回值。队列有空间时，worker 提交仍可以正常入队。当前线程池不是 fork-join 或
-work-stealing 执行器；即使提交成功，worker 之间互相等待同一线程池的 future 仍可能形成任务级死锁。
+`submit` stores a task exception in the returned `std::future`, and the caller rethrows it with `get()`.
+Exceptions from `post` are passed to `ThreadPoolOptions::onUnhandledException`; without a handler, the
+pool writes a diagnostic to `stderr`, and the worker keeps running later tasks.
 
-如果 worker 内部发生非用户任务异常，线程池会进入故障状态并停止接受新任务。故障信息可以通过
-`healthy()` 和 `failure()` 查询，也可以通过 `ThreadPoolOptions::onWorkerFailure` 接收通知。
-已经开始执行的任务会继续运行；队列中的任务会优先交给剩余 worker drain。若所有 worker 都发生
-故障，尚未开始的 `submit` 任务会因 `broken_promise` 结束。故障回调在 worker 上执行，应保持短小
-且不可阻塞，也不能等待同一个线程池的任务或调用 `shutdown()`。
+The destructor performs a drain shutdown. Calling `shutdown()` explicitly has the same effect: new tasks
+are rejected and all accepted tasks run to completion. Repeated calls are safe (idempotent).
+`shutdown()` must not be called from a worker task of the same pool; the current implementation prints a diagnostic and calls `std::terminate()`.
 
-`workerCount` 为零时使用 `std::thread::hardware_concurrency()`，并至少创建一个 worker。CPU 密集型任务
-通常可将 worker 数量设置为逻辑 CPU 数附近；I/O 密集型任务可以适当增加，但应结合任务阻塞时间和系统负载
-进行压测。高核心数机器上默认值可能创建较多线程，生产环境建议显式设置数量。
+`waitIdle()` waits until the task queue is empty and no task is running; when it returns, the callables
+and arguments held by finished tasks (including lambda captures) have been destroyed. It covers only the
+tasks accepted when the wait started; if other producers keep submitting, new tasks may exist after
+`waitIdle()` returns. To drain completely, stop the producers first and then call `shutdown()`. Calling
+`waitIdle()` from a worker task of the pool itself could deadlock, so such a call throws
+`std::logic_error`.
 
-## 构建与测试
+A pool worker must not call the blocking `post` or `submit` while the queue is full, or all workers could
+end up waiting for each other; such a call throws `std::logic_error` immediately. Inside a worker, prefer
+`tryPost` or `trySubmit` and handle the queue-full return value. When the queue has space, submissions
+from a worker are queued normally. The pool is not a fork-join or work-stealing executor: even when
+submission succeeds, workers waiting on futures from the same pool can still deadlock at the task level.
+
+If an internal error that is not a user task exception occurs on a worker, the pool enters the failed
+state and stops accepting new tasks. Query the failure with `healthy()` and `failure()`, or receive a
+notification through `ThreadPoolOptions::onWorkerFailure`. Tasks that have started keep running, and
+queued tasks are handed to the remaining workers to drain. If every worker fails, `submit` tasks that
+have not started end with `broken_promise`. The failure callback runs on a worker; keep it short and
+non-blocking, and do not wait for tasks of the same pool or call `shutdown()` from it.
+
+A `workerCount` of zero uses `std::thread::hardware_concurrency()` and creates at least one worker. For
+CPU-bound tasks, a worker count close to the number of logical CPUs is usually appropriate; I/O-bound
+tasks can use more, and the exact number should come from load tests that account for task blocking time
+and system load. On machines with many cores the default may create a lot of threads, so set the count
+explicitly in production.
+
+## Build and test
 
 ```bash
 cmake --preset linux-ninja-debug
@@ -106,9 +133,10 @@ cmake --build --preset build-linux-ninja-debug -j2
 ctest --test-dir build/linux-ninja-debug -R '^ThreadPool' --output-on-failure
 ```
 
-基准通过 `-DNOVAINFRA_THREAD_POOL_BUILD_BENCHMARKS=ON` 构建，覆盖 `post`、`submit`、单/多生产者、
-小/大队列和较大 lambda 捕获；其输出用于比较当前机器上的基线，不等同于业务任务性能。
+Build the benchmarks with `-DNOVAINFRA_THREAD_POOL_BUILD_BENCHMARKS=ON`. They cover `post`, `submit`,
+single and multiple producers, small and large queues, and large lambda captures; the output is a
+baseline for comparison on the current machine, not a measure of business workload performance.
 
-## 生产容量和延迟
+## Production capacity and latency
 
-先按 CPU 配额、任务耗时和阻塞比例确定 worker 数，再按可接受排队时间确定容量。增大容量会保留更多任务及捕获对象，并可能提高尾延迟；空任务吞吐不能替代业务负载。基准新增 CPU 任务在 worker 数和队列容量组合下的入队到完成 P50/P95/P99，包含生产者等待空间的时间，并报告进程峰值 RSS。
+Choose the worker count from the CPU quota, task duration and blocking ratio first, then choose the capacity from the acceptable queueing time. A larger capacity keeps more tasks and their captured objects in the queue and can raise tail latency; throughput numbers for empty tasks do not represent business workloads. The benchmarks also measure the enqueue-to-completion P50/P95/P99 of CPU-bound tasks for different combinations of worker count and queue capacity (including the time producers wait for queue space), and report the peak process RSS.

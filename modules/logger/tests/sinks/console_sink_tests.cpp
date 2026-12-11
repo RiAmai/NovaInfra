@@ -1,5 +1,5 @@
-#include <logger/sinks/console_sink.h>
-#include <logger/logger.h>
+#include <novainfra/logger/sinks/console_sink.h>
+#include <novainfra/logger/logger.h>
 
 #include <gtest/gtest.h>
 

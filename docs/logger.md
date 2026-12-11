@@ -1,89 +1,97 @@
-# NovaInfra Logger 模块文档
+# NovaInfra Logger Module
 
-NovaInfra Logger 是 NovaInfra 的日志模块，提供同步与异步日志、控制台与文件输出、格式化、级别过滤、
-默认 Logger 管理和扩展接口。本文只介绍公开 API 的使用方式和运行边界。
+**English** | [简体中文](logger.zh-CN.md)
 
-## 功能概览
+NovaInfra Logger is the logging module of NovaInfra. It provides synchronous and asynchronous logging,
+console and file output, formatting, level filtering, default logger management and extension points.
+This document covers how to use the public API and where its limits are.
 
-NovaInfra Logger 当前支持：
+## Feature overview
 
-- 同步 Logger 和基于有界队列的异步 Logger
-- 控制台、普通文件和按大小滚动的文件 Sink
-- 多线程安全的 `Mt` Sink 和无内部锁的 `St` Sink
-- fmt 风格参数格式化和可配置输出 Pattern
-- Logger 与 Sink 两级日志过滤及自动 Flush 级别
-- 显式 Logger 宏、默认 Logger 宏和编译期日志裁剪
-- 默认 Logger、命名 Logger 和全局配置 Registry
-- Backtrace 缓冲、文件生命周期回调和错误处理器
-- 自定义 Sink 与 Formatter
+NovaInfra Logger currently supports:
 
-模块要求 Linux 和 C++17。它不负责多个进程同时写入同一个文件时的协调；异步 Logger 使用多个
-Worker 时也不保证不同消息之间的处理顺序。
+- Synchronous loggers and asynchronous loggers backed by a bounded queue
+- Console, plain file and size-based rotating file sinks
+- Thread-safe `Mt` sinks and `St` sinks without an internal lock
+- fmt-style argument formatting and configurable output patterns
+- Two-level filtering (logger and sink) and an automatic flush level
+- Explicit logger macros, default logger macros and compile-time log pruning
+- A Registry for the default logger, named loggers and global configuration
+- Backtrace buffers, file lifecycle callbacks and error handlers
+- Custom sinks and formatters
 
-## 模块架构
+The module requires Linux and C++17. It does not coordinate several processes writing to the same file,
+and an asynchronous logger with several workers does not guarantee the processing order between messages.
+
+## Module architecture
 
 ```mermaid
 flowchart LR
-    API[Logger API / 宏]
-    Filter[级别与 backtrace 过滤]
+    API[Logger API / macros]
+    Filter[Level and backtrace filtering]
     Message[LogMsg]
-    Sync[同步 sinkIt]
-    Async[AsyncLogger 入队]
+    Sync[Synchronous sinkIt]
+    Async[AsyncLogger enqueue]
     Worker[AsyncLogThreadPool]
     Formatter[Formatter]
-    Sinks[Sink 集合]
+    Sinks[Sinks]
     Registry[Registry]
-    Output[控制台 / 文件 / 回调]
+    Output[Console / file / callback]
 
     API --> Filter --> Message
     Message --> Sync --> Sinks
     Message --> Async --> Worker --> Sinks
     Sinks --> Formatter --> Output
-    Registry -.管理默认 Logger、配置和 worker.-> API
-    Registry -.注册与查找.-> Sinks
+    Registry -.manages default logger, configuration and worker.-> API
+    Registry -.registration and lookup.-> Sinks
 ```
 
-Logger 将“生成日志消息”和“写入输出”分层：`Logger` 负责级别判断、fmt 格式化、Flush 级别和
-backtrace；`LogMsg` 携带结构化消息和源码位置；`Sink` 负责线程安全策略、Formatter 和最终 I/O。
-一个 Logger 可以拥有多个 Sink，每个 Sink 独立过滤和输出。
+Logger separates producing a log message from writing output. `Logger` handles level checks, fmt
+formatting, the flush level and backtrace; `LogMsg` carries the structured message and source location;
+`Sink` handles the thread-safety policy, the Formatter and the final I/O. A logger can own several sinks,
+and each sink filters and writes independently.
 
-### 组件职责与数据流
+### Component responsibilities and data flow
 
-- 同步 Logger 在调用线程完成 `LogMsg` 创建、Sink 过滤、格式化和写入。
-- `AsyncLogger` 只在调用线程完成过滤和消息封装，把 `AsyncLogMsg` 投递到有界 `AsyncLogThreadPool`。
-- 异步 worker 从队列取消息，在后台调用 Logger 的 backend sink 和 flush；队列溢出由阻塞、丢弃或覆盖策略决定。
-- 多 worker 可以并行消费，线程安全由 `Mt` Sink 提供；异步模式不保证不同消息的全局顺序。
+- A synchronous logger creates the `LogMsg`, filters by sink, formats and writes, all on the calling thread.
+- `AsyncLogger` only filters and packages the message on the calling thread, then posts an `AsyncLogMsg` to the bounded `AsyncLogThreadPool`.
+- An asynchronous worker takes messages from the queue and calls the logger's backend sink and flush in the background. Queue overflow is handled by the block, discard or overrun policy.
+- Several workers can consume in parallel; thread safety comes from `Mt` sinks. Asynchronous mode does not guarantee a global order of messages.
 
-### 并发、生命周期与失败处理
+### Concurrency, lifecycle and failure handling
 
-`Registry` 保存命名 Logger、默认 Logger、全局级别/Formatter、错误处理器和异步 worker 的共享指针。
-Factory 创建的 Logger 可自动注册，Logger 和 Sink 通过 `shared_ptr` 管理。异步队列中的消息会持有
-必要的 Logger 生命周期，避免 worker 执行时对象提前销毁。
+`Registry` holds shared pointers to named loggers, the default logger, the global level/Formatter, the
+error handler and the asynchronous worker. Loggers created by a Factory can be registered automatically,
+and loggers and sinks are managed through `shared_ptr`. A message in the asynchronous queue extends the
+lifetime of its logger, so the logger cannot be destroyed while a worker is processing the message.
 
-`Registry::shutdown()` 负责停止并 drain Registry 管理的异步 worker、刷新日志并重置全局状态。应用应在
-相关 Sink、文件和进程资源销毁前完成关闭；直接管理异步 worker 时也必须保证 worker 生命周期覆盖所有 Logger。
+`Registry::shutdown()` stops and drains the asynchronous worker managed by the Registry, flushes the logs
+and then resets the global state. The application should finish shutdown before the related sinks, files
+and process resources are destroyed. If it manages an asynchronous worker directly, the worker's lifetime
+must also cover every logger.
 
-### 依赖边界
+### Dependency boundaries
 
-Logger 依赖 `NovaInfra::Core`、线程库和 vendored fmt。Formatter、Sink 和文件事件回调是扩展点；Logger 不
-依赖 ThreadPool、EventBus 或 Config。应用可以在日志回调中接入其他模块，但不能把 Logger 的后台 worker
-当作通用任务执行器。
+Logger depends on `NovaInfra::Core`, the threads library and `fmt::fmt` (linked PUBLIC). Formatters, sinks
+and file event callbacks are the extension points. Logger does not depend on ThreadPool, EventBus or
+Config. An application can connect other modules from a log callback, but must not use the Logger's
+background worker as a general-purpose task executor.
 
-## 构建与测试
+## Build and test
 
-### 在 NovaInfra 仓库中构建
+### Build inside the NovaInfra repository
 
 ```bash
 cmake --preset linux-ninja-debug
 cmake --build --preset build-linux-ninja-debug -j2
 ```
 
-Logger 示例默认通过 `NOVAINFRA_LOGGER_BUILD_EXAMPLES=ON` 构建，生成的可执行文件位于
-`build/linux-ninja-debug/modules/logger/`。
+Logger examples are built by default through `NOVAINFRA_LOGGER_BUILD_EXAMPLES=ON`, and the executables are
+placed in `build/linux-ninja-debug/modules/logger/`.
 
-### 在外部 CMake 项目中使用
+### Use in an external CMake project
 
-先构建并安装 NovaInfra：
+Build and install NovaInfra first:
 
 ```bash
 cmake --preset linux-ninja-release
@@ -91,7 +99,7 @@ cmake --build --preset build-linux-ninja-release -j2
 cmake --install build/linux-ninja-release
 ```
 
-应用项目通过 CMake package 链接 Logger：
+The application links Logger through the CMake package:
 
 ```cmake
 find_package(NovaInfra CONFIG REQUIRED)
@@ -100,27 +108,30 @@ add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE NovaInfra::Logger)
 ```
 
-如果 NovaInfra 安装在非系统目录，需要将安装前缀加入 `CMAKE_PREFIX_PATH`。仓库 preset 的默认安装
-目录是 `install/novainfra`。
+If NovaInfra is installed outside the system directories, add the install prefix to `CMAKE_PREFIX_PATH`.
+The repository presets install into `install/<preset>` by default.
 
-推荐包含聚合头文件：
+Including the aggregate header is recommended:
 
 ```cpp
-#include <logger/log.h>
+#include <novainfra/logger/log.h>
 ```
 
-`NovaInfra::Logger` 已传递所需的 include path、线程库和 header-only fmt 定义，使用方不需要单独查找或
-链接 fmt。安装后的 fmt 头文件位于 `<prefix>/include/third_party/fmt`，外部项目无需直接添加该目录。
+`NovaInfra::Logger` links `fmt::fmt` PUBLIC (a compiled library; header-only mode is no longer forced) and
+propagates the required include path and threads library. If NovaInfra found an installed fmt (>= 10) when
+it was built, the same fmt must also be found on the consumer's `CMAKE_PREFIX_PATH`; if NovaInfra
+downloaded fmt itself, that fmt is installed alongside NovaInfra. Projects that already use fmt or spdlog
+can share the same fmt.
 
-## 快速开始
+## Quick start
 
 ```cpp
-#include <logger/log.h>
+#include <novainfra/logger/log.h>
 
 int main()
 {
     auto logger = novainfra::log::factories::createConsoleLoggerMt("app");
-    logger->setLevel(novainfra::log::Level::INFO);
+    logger->setLevel(novainfra::log::Level::Info);
 
     logger->info("server started on port {}", 8080);
     logger->warn("connection count is {}", 42);
@@ -128,82 +139,92 @@ int main()
 }
 ```
 
-`createConsoleLoggerMt()` 创建线程安全的同步控制台 Logger。Factory 创建的 Logger 默认经过
-Registry 初始化并自动注册；同名 Logger 已存在时会报告配置错误。
+`createConsoleLoggerMt()` creates a thread-safe synchronous console logger. Loggers created by a Factory
+are initialized by the Registry and registered automatically by default; if a logger with the same name
+already exists, a configuration error is reported.
 
-直接构造 `Logger` 时，其默认级别是 `TRACE`。通过 Factory 创建时，Registry 会应用当前全局配置；
-Registry 的初始全局级别是 `INFO`。
+A directly constructed `Logger` has the default level `Level::Trace`. When a Factory creates the logger,
+the Registry applies the current global configuration; the Registry's initial global level is `Level::Info`.
 
-## 日志级别、格式化与 Flush
+## Log levels, formatting and flush
 
-### 日志级别
+### Log levels
 
-日志级别从低到高排列：
+Log levels from lowest to highest:
 
-| 级别 | 用途 |
+| Level | Purpose |
 |---|---|
-| `TRACE` | 最细粒度的诊断信息 |
-| `DEBUG` | 调试信息 |
-| `INFO` | 正常运行信息 |
-| `WARN` | 可恢复或需要关注的情况 |
-| `ERROR` | 当前操作失败 |
-| `CRITICAL` | 严重故障 |
-| `OFF` | 关闭普通日志输出 |
+| `Trace` | Most detailed diagnostics |
+| `Debug` | Debugging information |
+| `Info` | Normal operation |
+| `Warn` | Recoverable situations or ones that need attention |
+| `Error` | The current operation failed |
+| `Critical` | Severe failure |
+| `Off` | Disables normal log output |
 
-一条消息必须同时通过 Logger 和 Sink 的级别阈值：
+The enumerators are PascalCase so that they do not collide with the `DEBUG` and `ERROR` macros that build
+systems and platform headers often define. The 0.1 all-caps spellings (`Level::INFO` and so on) are kept
+for one release as deprecated aliases, and using them produces a deprecation warning. If a macro with the
+same name is already defined, the corresponding alias is not declared. Define
+`NOVAINFRA_LOG_NO_DEPRECATED_LEVELS` to drop all aliases early.
+
+A message must pass both the logger's and the sink's level threshold:
 
 ```cpp
-logger->setLevel(novainfra::log::Level::INFO);
-logger->sinks().front()->setLevel(novainfra::log::Level::WARN);
+logger->setLevel(novainfra::log::Level::Info);
+logger->sinks().front()->setLevel(novainfra::log::Level::Warn);
 ```
 
-此时 Logger 接收 `INFO` 及以上消息，但该 Sink 只输出 `WARN` 及以上消息。
+Here the logger accepts `Info` and above, but that sink only writes `Warn` and above.
 
-### fmt 风格格式化
+### fmt-style formatting
 
-传入额外参数时，日志接口使用 fmt 风格的 `{}` 格式串：
+When extra arguments are passed, the logging calls use an fmt-style `{}` format string:
 
 ```cpp
 logger->info("request {} completed in {:.2f} ms", requestId, elapsedMs);
 ```
 
-只传入一个字符串参数时，它被当作普通消息，字符串中的花括号不会触发格式化。运行期生成的格式串
-可以使用 `fmt::runtime()`。
+When only a single string argument is passed, it is treated as a plain message and braces in it do not
+trigger formatting. Use `fmt::runtime()` for format strings built at run time.
 
 ### Flush
 
-显式刷新所有 Sink：
+Flush all sinks explicitly:
 
 ```cpp
 logger->flush();
 ```
 
-也可以设置自动 Flush 级别：
+Or set an automatic flush level:
 
 ```cpp
-logger->setFlushLevel(novainfra::log::Level::ERROR);
+logger->setFlushLevel(novainfra::log::Level::Error);
 ```
 
-同步 Logger 的 `flush()` 在所有 Sink 完成 Flush 后返回。异步 Logger 的语义不同，见“异步日志”。
+For a synchronous logger, `flush()` returns after every sink has flushed. Asynchronous loggers behave
+differently; see "Asynchronous logging".
 
-## Sink 与 Factory
+## Sinks and factories
 
-### 内置 Sink
+### Built-in sinks
 
-| Sink | Factory | 说明 |
+| Sink | Factory | Description |
 |---|---|---|
-| `ConsoleOutSinkMt/St` | `createConsoleLoggerMt/St()` | `TRACE` 到 `INFO` 写入 stdout，`WARN` 及以上写入 stderr |
-| `BasicFileSinkMt/St` | `createBasicFileLoggerMt/St()` | 普通文件，默认追加，可选择截断 |
-| `RotatingFileSinkMt/St` | `createRotatingFileLoggerMt/St()` | 文件达到大小限制前滚动并保留历史文件 |
-| `CallbackSinkMt/St` | `Logger`/`AsyncLogger` | 将原始 `LogMsg` 交给用户回调，不生成格式化文本 |
+| `ConsoleOutSinkMt/St` | `createConsoleLoggerMt/St()` | `Trace` to `Info` go to stdout, `Warn` and above go to stderr |
+| `BasicFileSinkMt/St` | `createBasicFileLoggerMt/St()` | Plain file; appends by default, can truncate |
+| `RotatingFileSinkMt/St` | `createRotatingFileLoggerMt/St()` | Rotates before the file reaches its size limit and keeps history files |
+| `CallbackSinkMt/St` | `Logger`/`AsyncLogger` | Passes the raw `LogMsg` to a user callback without producing formatted text |
 
-`Mt` 版本带内部同步，适合多线程直接调用，也可以用于多 Worker 异步 Logger。`St` 版本没有内部锁，
-只适用于访问已被外部串行化的场景。
+The `Mt` variants synchronize internally and suit direct calls from several threads, as well as
+asynchronous loggers with several workers. The `St` variants have no internal lock and are only for cases
+where the caller already serializes access.
 
-Callback Sink 的回调签名是 `void(const novainfra::log::LogMsg &)`，行为与 spdlog callback sink 一致：回调收到
-原始结构化消息，Sink 不会根据 Formatter 生成字符串。回调参数中的 `message`、`loggerName` 和源码
-位置是 `string_view`，只在当前回调调用期间有效；需要异步保存时必须复制。空回调会在构造时抛出
-`std::invalid_argument`。
+The callback signature of the callback sink is `void(const novainfra::log::LogMsg &)`, and it behaves like
+the spdlog callback sink: the callback receives the raw structured message, and the sink does not produce a
+string from the Formatter. The `message`, `loggerName` and source location in the callback argument are
+`string_view` values that are valid only for the duration of the current callback; copy them if they must be
+kept for later. An empty callback throws `std::invalid_argument` at construction.
 
 ```cpp
 std::vector<std::string> messages;
@@ -216,11 +237,12 @@ auto logger = std::make_shared<novainfra::log::Logger>(
 logger->info("message from callback sink");
 ```
 
-`CallbackSinkMt` 可以用于多 Worker AsyncLogger；`CallbackSinkSt` 只能用于同步路径或单 Worker 异步
-路径。回调抛出的标准异常会交给 Logger 错误处理器，未知异常保持 Logger 的既有重抛语义。回调不应
-重入同一个 Logger 或 Sink，也不应执行不可控的长时间阻塞操作。
+`CallbackSinkMt` can be used with a multi-worker AsyncLogger; `CallbackSinkSt` only on the synchronous path
+or a single-worker asynchronous path. Standard exceptions thrown by the callback go to the logger's error
+handler; unknown exceptions are still rethrown the way Logger has always done. The callback should not
+re-enter the same logger or sink, and should not block for an unbounded time.
 
-### 普通文件
+### Plain file
 
 ```cpp
 auto logger = novainfra::log::factories::createBasicFileLoggerMt(
@@ -228,21 +250,30 @@ auto logger = novainfra::log::factories::createBasicFileLoggerMt(
 logger->info("append to the log file");
 ```
 
-第三个参数为 `truncate`，默认 `false` 表示追加；传入 `true` 会在打开时截断文件。不存在的父目录会
-自动创建。
+The third argument is `truncate`. The default `false` appends; `true` truncates the file when it is opened.
+Missing parent directories are created automatically.
 
-### 滚动文件
+### Rotating file
 
 ```cpp
 auto logger = novainfra::log::factories::createRotatingFileLoggerMt(
     "rotating", "/tmp/application.log", 10 * 1024 * 1024, 3);
 ```
 
-参数依次为 Logger 名称、文件名、单个文件最大字节数和历史文件数量。以
-`/tmp/application.log` 为例，历史文件命名为 `application.1.log`、`application.2.log` 等。
-可选的 `rotateOnOpen=true` 会在打开已有非空文件时立即滚动。
+The arguments are the logger name, the file name, the maximum size of one file in bytes and the number of
+history files. For `/tmp/application.log`, history files are named `application.1.log`,
+`application.2.log` and so on. The optional `rotateOnOpen=true` rotates immediately when an existing
+non-empty file is opened.
 
-### 一个 Logger 使用多个 Sink
+The current file stays open during rotation: history files are renamed first, then the new file is opened,
+and the old file is closed only after that succeeds. If any step fails (disk full, permissions, the file is
+held by another process), the current message is still written to the open file, the error is reported once
+through the logger's error handler, and rotation is retried with backoff (starting at 250 ms, doubling each
+time, up to 30 s). During the backoff, rotation is not attempted for every message. Rotation never sleeps
+while holding the sink lock. `rotateNow()` skips the backoff and tries immediately; on failure it throws,
+and the file remains usable.
+
+### Several sinks on one logger
 
 ```cpp
 auto console = std::make_shared<novainfra::log::sinks::ConsoleOutSinkMt>();
@@ -253,27 +284,27 @@ auto logger = std::make_shared<novainfra::log::Logger>(
     "app", novainfra::log::sinks::SinkInitList{console, file});
 ```
 
-直接构造的 Logger 不会自动加入 Registry。需要全局管理时，调用 `registerLogger()`、
-`registerOrReplaceLogger()` 或 `setDefaultLogger()`。
+A directly constructed logger is not added to the Registry. For global management, call
+`registerLogger()`, `registerOrReplaceLogger()` or `setDefaultLogger()`.
 
-## 输出 Pattern
+## Output pattern
 
-每个 Sink 独立拥有 Formatter。可以直接为 Sink 设置 Pattern：
+Each sink owns its own Formatter. You can set a pattern on a sink directly:
 
 ```cpp
 logger->sinks().front()->setPattern(
     "[%Y-%m-%d %H:%M:%S.%e] [%l] [%n] %v");
 ```
 
-也可以为 Logger 的所有 Sink 设置 Formatter。Logger 会为各 Sink 克隆 Formatter：
+You can also set a Formatter for all of a logger's sinks. The logger clones the Formatter for each sink:
 
 ```cpp
 logger->setFormatter(
     std::make_unique<novainfra::log::formatters::PatternFormatter>("[%l] %v"));
 ```
 
-默认 Pattern 是 `%+`，输出时间、级别、Logger 名称、线程 ID、可选源码位置和消息。Pattern 默认使用
-本地时间；需要 UTC 时可以显式构造 Formatter：
+The default pattern is `%+`, which prints the time, level, logger name, thread ID, optional source location
+and message. Patterns use local time by default; for UTC, construct the Formatter explicitly:
 
 ```cpp
 using novainfra::log::formatters::PatternFormatter;
@@ -283,79 +314,86 @@ logger->setFormatter(std::make_unique<PatternFormatter>(
     "%Y-%m-%d %H:%M:%S [%l] %v", PatternTimeType::UTC));
 ```
 
-### 消息与进程字段
+### Message and process fields
 
-| 标记 | 内容 |
+| Flag | Content |
 |---|---|
-| `%+` | 默认完整格式 |
-| `%v` | 消息正文 |
-| `%n` | Logger 名称 |
-| `%l` | 日志级别名称 |
-| `%t` | 数值线程 ID |
-| `%P` | 进程 ID |
-| `%%` | 字面量 `%` |
+| `%+` | Default full format |
+| `%v` | Message text |
+| `%n` | Logger name |
+| `%l` | Level name |
+| `%t` | Numeric thread ID |
+| `%P` | Process ID |
+| `%%` | Literal `%` |
 
-### 源码位置字段
+### Source location fields
 
-| 标记 | 内容 |
+| Flag | Content |
 |---|---|
-| `%@` | 文件路径和行号 |
-| `%s` | 短文件名 |
-| `%g` | 完整文件路径 |
-| `%#` | 行号 |
-| `%!` | 函数名 |
+| `%@` | File path and line number |
+| `%s` | Short file name |
+| `%g` | Full file path |
+| `%#` | Line number |
+| `%!` | Function name |
 
-只有使用 Logger 宏或显式传入 `SourceLocation` 时，源码位置字段才有内容。
+Source location fields have content only when a logger macro is used or a `SourceLocation` is passed explicitly.
 
-### 时间字段
+### Time fields
 
-| 标记 | 内容 |
+| Flag | Content |
 |---|---|
-| `%a` / `%A` | 星期缩写 / 全称 |
-| `%b` / `%h` / `%B` | 月份缩写 / 月份全称 |
-| `%c` | 日期时间 |
-| `%C` / `%Y` | 两位年份 / 四位年份 |
+| `%a` / `%A` | Abbreviated / full weekday name |
+| `%b` / `%h` / `%B` | Abbreviated month name / full month name |
+| `%c` | Date and time |
+| `%C` / `%Y` | Two-digit year / four-digit year |
 | `%D` / `%x` | `MM/DD/YY` |
-| `%m` / `%d` | 月 / 日 |
-| `%H` / `%I` | 24 小时制 / 12 小时制小时 |
-| `%M` / `%S` | 分 / 秒 |
-| `%e` / `%f` / `%F` | 毫秒 / 微秒 / 纳秒 |
-| `%E` | Unix 时间戳秒数 |
-| `%p` | AM 或 PM |
-| `%r` | 12 小时制时间 |
+| `%m` / `%d` | Month / day |
+| `%H` / `%I` | Hour in 24-hour / 12-hour clock |
+| `%M` / `%S` | Minute / second |
+| `%e` / `%f` / `%F` | Milliseconds / microseconds / nanoseconds |
+| `%E` | Unix timestamp in seconds |
+| `%p` | AM or PM |
+| `%r` | 12-hour clock time |
 | `%R` | `HH:MM` |
 | `%T` / `%X` | `HH:MM:SS` |
 
-### 相邻消息耗时字段
+### Elapsed time since the previous message
 
-| 标记 | 内容 |
+| Flag | Content |
 |---|---|
-| `%u` | 距上次消息的纳秒数 |
-| `%i` | 距上次消息的微秒数 |
-| `%o` | 距上次消息的毫秒数 |
-| `%O` | 距上次消息的秒数 |
+| `%u` | Nanoseconds since the previous message |
+| `%i` | Microseconds since the previous message |
+| `%o` | Milliseconds since the previous message |
+| `%O` | Seconds since the previous message |
 
-每个耗时标记独立保存状态，第一次输出为 `0`。不支持的标记或以单独 `%` 结尾的 Pattern 会被拒绝。
+Each elapsed-time flag keeps its own state, and its first output is `0`. Unsupported flags, or a pattern
+that ends with a lone `%`, are rejected.
 
-## 日志宏
+## Logging macros
 
-显式 Logger 宏使用传入的 Logger：
+Explicit logger macros use the logger passed to them:
 
 ```cpp
 NOVAINFRA_LOGGER_INFO(logger, "request {} accepted", requestId);
 NOVAINFRA_LOGGER_ERROR(logger, "request {} failed", requestId);
 ```
 
-全局宏使用当前默认 Logger：
+Global macros use the current default logger:
 
 ```cpp
 NOVAINFRA_LOG_INFO("service started");
 NOVAINFRA_LOG_WARN("queue is nearly full: {}", queueSize);
 ```
 
-宏会记录 `__FILE__`、`__LINE__` 和函数名。普通 `logger->info()` 成员调用不会自动记录调用位置。
+The macros record `__FILE__`, `__LINE__` and the function name. A plain `logger->info()` member call does
+not record the call site.
 
-通过编译定义可以裁剪低级别宏，被裁剪宏的参数也不会求值：
+Global macros and global functions such as `novainfra::log::info()` first check a global atomic level gate
+(the default logger's level, or `Trace` when backtrace is enabled). A filtered call costs one relaxed atomic
+load, does not touch the Registry, and the macro does not evaluate its arguments. The explicit logger
+macros `NOVAINFRA_LOGGER_*` always evaluate their arguments.
+
+A compile definition can prune low-level macros, and the arguments of pruned macros are not evaluated:
 
 ```cmake
 target_compile_definitions(my_app PRIVATE
@@ -363,24 +401,24 @@ target_compile_definitions(my_app PRIVATE
 )
 ```
 
-关闭宏的源码位置：
+To disable source locations in macros:
 
 ```cmake
 target_compile_definitions(my_app PRIVATE NOVAINFRA_LOG_NO_SOURCE_LOC)
 ```
 
-## Registry 与默认 Logger
+## Registry and the default logger
 
-Registry 始终提供一个默认 Logger。初始默认 Logger 名称为空，使用线程安全控制台 Sink，级别为
-`INFO`，Flush 级别为 `OFF`。
+The Registry always provides a default logger. The initial default logger has an empty name, uses a
+thread-safe console sink, and has level `Info` and flush level `Off`.
 
-Factory 默认会自动注册新 Logger，并应用当前全局级别、名称级别覆盖、Pattern、Flush 级别、错误
-处理器和 Backtrace 设置。
+By default, a Factory registers each new logger and applies the current global level, per-name level
+overrides, pattern, flush level, error handler and backtrace settings.
 
 ```cpp
-const auto globalLevel = novainfra::log::Level::INFO;
+const auto globalLevel = novainfra::log::Level::Info;
 novainfra::log::Registry::LogLevels levels{
-    {"diagnostics", novainfra::log::Level::TRACE},
+    {"diagnostics", novainfra::log::Level::Trace},
 };
 
 novainfra::log::setLevels(std::move(levels), &globalLevel);
@@ -394,24 +432,25 @@ NOVAINFRA_LOG_INFO("uses the application logger");
 diagnostics->trace("name-specific level override");
 ```
 
-常用 Registry 接口：
+Common Registry functions:
 
-- `defaultLogger()`：取得当前默认 Logger 的 `shared_ptr` 快照
-- `setDefaultLogger()`：设置并注册默认 Logger
-- `findLogger()`：按名称查询 Logger
-- `registerLogger()`：注册新名称，名称重复时报错
-- `registerOrReplaceLogger()`：注册或替换同名 Logger
-- `setLevel()` / `setLevels()`：设置全局级别或名称级别覆盖
-- `setPattern()` / `setFormatter()`：更新当前和后续 Logger 的格式
-- `setFlushLevel()` / `setErrHandler()`：更新全局 Flush 级别和错误处理器
-- `applyAll()` / `flushAll()`：对当前 Logger 快照执行操作
-- `dropLogger()` / `dropAll()`：删除命名 Logger；默认 Logger 不能删除
-- `setAutoRegistration()`：控制 Factory 是否自动注册 Logger
-- `shutdown()`：释放 Registry Worker、清理命名 Logger 和全局配置并安装新的默认 Logger
+- `defaultLogger()`: get a `shared_ptr` snapshot of the current default logger
+- `setDefaultLogger()`: set and register the default logger
+- `findLogger()`: look up a logger by name
+- `registerLogger()`: register a new name; fails if the name exists
+- `registerOrReplaceLogger()`: register a logger or replace the one with the same name
+- `setLevel()` / `setLevels()`: set the global level or per-name level overrides
+- `setPattern()` / `setFormatter()`: update the format of current and future loggers
+- `setFlushLevel()` / `setErrHandler()`: update the global flush level and error handler
+- `applyAll()` / `flushAll()`: run an operation on a snapshot of the current loggers
+- `dropLogger()` / `dropAll()`: remove named loggers; the default logger cannot be removed
+- `setAutoRegistration()`: control whether factories register loggers automatically
+- `shutdown()`: release the Registry worker, clear named loggers and global configuration, and install a new default logger
 
-`defaultLogger()` 返回独立持有的 `shared_ptr`，并发替换默认 Logger 不会使已取得的快照失效。
-全局日志入口会在每次调用时获取这一快照，以确保并发替换安全。对性能敏感且允许在循环期间固定
-Logger 的代码可以在循环外缓存快照：
+`defaultLogger()` returns a `shared_ptr` that owns the logger independently, so replacing the default
+logger concurrently does not invalidate a snapshot already obtained. The global logging entry points obtain
+a fresh snapshot on every call, so concurrent replacement is safe. In performance-sensitive code that can
+keep using the same logger for the duration of a loop, cache the snapshot outside the loop:
 
 ```cpp
 const auto logger = novainfra::log::defaultLogger();
@@ -420,26 +459,31 @@ for (const auto &item : items) {
 }
 ```
 
-缓存后不会自动切换到循环期间新设置的默认 Logger。
+A cached snapshot does not switch to a default logger set during the loop.
 
-Registry 的配置和注册写操作会按顺序同步执行。`setLevel()`、`setFormatter()`、
-`setErrHandler()`、Backtrace 配置以及 Logger 注册或替换返回时，操作开始前已经存在的相关
-Logger 都已完成本次配置。Registry 不会在内部状态锁中调用 Sink、Formatter、Flush 或 Logger
-析构代码，因此自定义组件可以查询 Registry；调用线程仍会同步承担这些操作的耗时。
-Registry 移除或替换的 Logger、全局 Formatter 和错误处理器会在释放状态锁及更新锁后销毁，
-这些对象的析构函数可以调用 Registry 写接口。
+Registry configuration and registration writes run synchronously and in order. When `setLevel()`,
+`setFormatter()`, `setErrHandler()`, backtrace configuration, or registering or replacing a logger returns,
+every affected logger that existed before the operation started has received the new configuration. The
+Registry never calls sink, Formatter, flush or logger destructor code while holding its internal state
+lock, so custom components can query the Registry; the calling thread still pays for these operations
+synchronously. Loggers, global Formatters and error handlers that the Registry removes or replaces are
+destroyed after the state lock and the update lock are released, so their destructors can call Registry
+write functions.
 
-Registry 不保证单个 Logger 的多个属性以原子方式切换。直接调用 Logger 成员配置函数也不受
-Registry 更新顺序约束。
+The Registry does not guarantee that several properties of one logger switch atomically. Calling a
+logger's own configuration functions directly is not ordered with Registry updates either.
 
-## 异步日志
+## Asynchronous logging
 
-### 创建 Worker 和异步 Logger
+### Create the worker and an asynchronous logger
 
-使用异步 Factory 前必须先配置 Registry Worker：
+The Registry worker must be configured before an asynchronous Factory is used.
+`initAsyncLogThreadPool()` may be called only once: a second call throws `std::logic_error`, because
+replacing the worker would leave existing AsyncLoggers bound to the old, stopped worker. To reinitialize,
+call `novainfra::log::shutdown()` first.
 
 ```cpp
-#include <logger/log.h>
+#include <novainfra/logger/log.h>
 
 int main()
 {
@@ -453,51 +497,82 @@ int main()
 }
 ```
 
-`AsyncLogThreadPool` 的第一个参数是队列容量，必须大于 0；第二个参数是 Worker 数量，范围为 1 到
-1000。异步 Logger 必须由 `shared_ptr` 管理，Factory 已满足这一要求。
+The first argument of `AsyncLogThreadPool` is the queue capacity, which must be greater than 0; the second
+is the number of workers, from 1 to 1000. An asynchronous logger must be managed by `shared_ptr`, which the
+Factory already ensures.
 
-入队消息拥有消息正文和动态源码位置，调用方的临时字符串可以在日志调用返回后释放。
+A queued message owns its message text and dynamic source location, so the caller's temporary strings can
+be released as soon as the logging call returns.
 
-### 队列溢出策略
+### Queue overflow policy
 
-| Factory | 策略 | 队列满时行为 |
+| Factory | Policy | Behaviour when the queue is full |
 |---|---|---|
-| `AsyncFactory` | `BLOCK` | 调用线程等待空位，不丢普通日志 |
-| `AsyncOverrunOldestFactory` | `OVER_RUN_OLDEST` | 覆盖最早的普通日志 |
-| `AsyncDiscardNewFactory` | `DISCARD_NEW` | 丢弃当前新日志 |
+| `AsyncFactory` | `BLOCK` | The calling thread waits for a free slot; normal log messages are not lost |
+| `AsyncOverrunOldestFactory` | `OVER_RUN_OLDEST` | Overwrites the oldest normal log message |
+| `AsyncDiscardNewFactory` | `DISCARD_NEW` | Discards the new log message |
 
-Flush 和终止控制消息不会按照普通日志的溢出策略被丢弃。可以通过 Worker 的
-`overrunCounter()`、`discardCounter()` 及对应 reset 接口观察丢弃情况。
+The overflow policy applies only to normal log messages; control messages such as flush, configuration and
+termination are never dropped because of it. Dropped messages can be inspected through the worker's
+`overrunCounter()`, `discardCounter()` and the matching reset functions.
 
-### Worker 数量与 Sink 安全
+When code running on a worker thread (for example in a sink or file event callback) logs through a logger
+that uses the same worker, the call never blocks, whatever the policy: if the queue is full, the message is
+dropped and counted in `discardCounter()`. Blocking here would make the worker wait for itself and deadlock.
 
-多个 Worker 可能同时处理同一个 Logger，因此所有 Sink 都必须返回 `isThreadSafe() == true`。
-内置 `Mt` Sink 满足要求；`St` Sink 会在构造异步 Logger 时被拒绝。
+### Change the format and sinks of an asynchronous logger
 
-单 Worker 可以配合 `St` Sink 使用，即使有多个生产线程，Sink 访问仍由唯一 Worker 串行执行。
-此时不要从其他线程绕过 AsyncLogger 直接调用同一个 Sink。
+`asyncLogger->setFormatter()` / `setPattern()` do not modify the sinks directly. They are queued as control
+messages and applied by the worker after the messages queued before them, and the call returns
+immediately. Messages logged before the call keep the old format and later messages use the new one, and no
+other thread modifies a sink while the worker is writing to it. For other sink configuration (sink level,
+`setPattern`, rotating file limits and so on), use `configureSinks()`, which also runs in order on the
+worker thread:
 
-多 Worker 模式不保证消息的最终写入顺序。需要严格顺序时使用一个 Worker。
+```cpp
+asyncLogger->configureSinks([](const std::vector<novainfra::log::sinks::SinkPtr> &sinks) {
+    sinks.front()->setLevel(novainfra::log::Level::Warn);
+});
+```
 
-### Flush 与关闭
+Do not call methods of an AsyncLogger's sinks directly from other threads; with an `St` sink that is a data
+race. Registry global configuration such as `novainfra::log::setPattern()` also reaches asynchronous
+loggers through control messages.
 
-异步 `logger->flush()` 只保证 Flush 控制消息可靠入队，不等待后台 Flush 完成。需要在退出前确保
-队列排空时，应停止生产日志并销毁 Worker。
+### Worker count and sink safety
 
-`novainfra::log::shutdown()` 会释放 Registry 持有的 Worker；当它是最后一个 `shared_ptr` 时，Worker 析构
-会处理已入队消息、停止并 Join 线程，最后 Flush 仍存活的异步 Logger。
+Several workers may process the same logger at the same time, so every sink must return
+`isThreadSafe() == true`. The built-in `Mt` sinks meet this requirement; `St` sinks are rejected when the
+asynchronous logger is constructed.
 
-如果应用还持有 Worker 的 `shared_ptr`，`shutdown()` 后 Worker 不会立即析构。应用应在停止生产者后
-释放自己的 Worker 引用，由其析构完成 Drain 和 Join。不要从 Worker 自己的回调或工作线程中析构
-该 Worker。
+A single worker can be used with `St` sinks: even with several producer threads, only that one worker
+accesses the sink, serially. In that case, do not bypass the AsyncLogger and call the same sink from other
+threads.
+
+Multi-worker mode does not guarantee the final write order of messages. Use one worker when strict
+ordering is required.
+
+### Flush and shutdown
+
+An asynchronous `logger->flush()` only guarantees that the flush control message is queued; it does not
+wait for the background flush to finish. To make sure the queue is drained before exit, stop logging first
+and then destroy the worker.
+
+`novainfra::log::shutdown()` releases the worker held by the Registry. If that was the last `shared_ptr`,
+the worker's destructor processes the queued messages, stops and joins the threads, and finally flushes
+the asynchronous loggers that are still alive.
+
+If the application still holds a `shared_ptr` to the worker, the worker is not destroyed right after
+`shutdown()`. The application should release its own worker reference after stopping the producers, and
+let the worker's destructor drain and join. Do not destroy a worker from its own callback or worker thread.
 
 ## Backtrace
 
-Backtrace 保存最近若干条消息，用于在错误发生后补充上下文：
+Backtrace keeps the most recent messages to add context after an error occurs:
 
 ```cpp
 logger->enableBacktrace(16);
-logger->setLevel(novainfra::log::Level::WARN);
+logger->setLevel(novainfra::log::Level::Warn);
 
 logger->debug("request id {}", requestId);
 logger->info("preparing operation");
@@ -506,21 +581,23 @@ logger->error("operation failed");
 logger->dumpBacktrace();
 ```
 
-启用 Backtrace 后，低于 Logger 当前级别的消息也会进入缓冲区，但不会立即输出。`dumpBacktrace()`
-按缓冲顺序重放消息、清空缓冲区并 Flush。`disableBacktrace()` 会停止继续收集；
-`enableBacktrace(0)` 会禁用并清空缓冲区，再次使用正容量启用时也会创建新的空缓冲区。
+With backtrace enabled, messages below the logger's current level also enter the buffer but are not written
+immediately. `dumpBacktrace()` replays the messages in buffer order, clears the buffer and flushes.
+`disableBacktrace()` stops collecting; `enableBacktrace(0)` disables and clears the buffer, and enabling it
+again with a positive capacity also creates a new, empty buffer.
 
-同步 Logger 的 `dumpBacktrace()` 在同步 Sink Flush 后返回。AsyncLogger 只会将重放消息和 Flush
-请求放入队列，因此不能把返回时刻视为已经落盘；需要确定完成时应走 Worker 的 Drain/关闭流程。
+For a synchronous logger, `dumpBacktrace()` returns after the synchronous sinks have flushed. An
+AsyncLogger only queues the replayed messages and the flush request, so returning does not mean they have
+reached the disk; to confirm completion, use the worker's drain/shutdown sequence.
 
-Registry 也提供 `enableBacktrace()`、`disableBacktrace()` 和作用于当前默认 Logger 的
-`dumpBacktrace()`。
+The Registry also provides `enableBacktrace()`, `disableBacktrace()` and a `dumpBacktrace()` that acts on
+the current default logger.
 
-## 文件事件与错误处理
+## File events and error handling
 
-### 文件生命周期回调
+### File lifecycle callbacks
 
-`FileEventHandlers` 支持打开和关闭前后的回调：
+`FileEventHandlers` supports callbacks before and after opening and closing:
 
 ```cpp
 novainfra::log::sinks::FileEventHandlers handlers;
@@ -535,10 +612,10 @@ auto logger = novainfra::log::factories::createBasicFileLoggerMt(
     "file", "/tmp/application.log", false, handlers);
 ```
 
-完整回调包括 `beforeOpen`、`afterOpen`、`beforeClose` 和 `afterClose`。回调运行在文件操作路径中，
-不应重入同一个 Sink，也不应执行长时间阻塞操作。
+The full set of callbacks is `beforeOpen`, `afterOpen`, `beforeClose` and `afterClose`. The callbacks run
+on the file operation path; they should not re-enter the same sink or block for a long time.
 
-### 错误处理器
+### Error handler
 
 ```cpp
 logger->setErrHandler([](const std::string &message) {
@@ -546,14 +623,16 @@ logger->setErrHandler([](const std::string &message) {
 });
 ```
 
-Logger 会将日志写入、格式化和 Flush 路径中的标准异常交给错误处理器。错误处理器不应抛异常；
-它抛出的异常会被隔离并报告到 stderr。未设置错误处理器时，Logger 使用带节流的 stderr 报告。
+The logger passes standard exceptions from the write, format and flush paths to the error handler. The
+error handler should not throw; an exception it throws is contained and reported to stderr. Without an
+error handler, the logger reports to stderr with throttling.
 
-全局 `novainfra::log::setErrHandler()` 会更新当前已注册和后续通过 Registry 初始化的 Logger。
+The global `novainfra::log::setErrHandler()` updates the loggers registered now and those initialized
+through the Registry later.
 
-## 自定义 Sink 与 Formatter
+## Custom sinks and formatters
 
-自定义 Sink 可以继承 `BaseSink<Mutex>`，实现 `_log()` 和 `_flush()`：
+A custom sink can derive from `BaseSink<Mutex>` and implement `_log()` and `_flush()`:
 
 ```cpp
 class MemorySink final : public novainfra::log::sinks::BaseSink<std::mutex>
@@ -570,48 +649,70 @@ private:
 };
 ```
 
-`BaseSink<std::mutex>` 自动提供线程同步和 `isThreadSafe()` 能力。直接实现 `ISink` 的自定义 Sink 只有
-在 `log()`、`flush()` 和配置访问都支持并发时，才能覆盖 `isThreadSafe()` 并返回 `true`。
+`BaseSink<std::mutex>` provides thread synchronization and `isThreadSafe()` automatically. A custom sink
+that implements `ISink` directly may override `isThreadSafe()` to return `true` only if `log()`, `flush()`
+and its configuration accessors all support concurrent calls.
 
-`LogMsg` 中的字符串 view 只保证在当前 `ISink::log()` 调用期间有效。如果 Sink 要保存消息，必须在
-返回前复制相关字段。
+The string views in `LogMsg` are guaranteed valid only during the current `ISink::log()` call. A sink that
+keeps messages must copy the relevant fields before returning.
 
-自定义 Formatter 继承 `IFormatter` 并实现：
+A custom Formatter derives from `IFormatter` and implements:
 
 ```cpp
 void format(const novainfra::log::LogMsg &msg, std::string &dst) override;
 std::unique_ptr<novainfra::log::formatters::IFormatter> clone() const override;
 ```
 
-`clone()` 必须返回独立 Formatter，因为每个 Sink 持有自己的 Formatter 实例。
+`clone()` must return an independent Formatter, because each sink holds its own Formatter instance.
 
-## 线程安全与生命周期检查表
+## Thread safety and lifecycle checklist
 
-- 同步 Logger 可从多个线程调用，但共享 Sink 必须选择 `Mt` 版本或自行同步。
-- Logger 的级别、Flush 级别、Sink 级别和错误处理器支持并发读取或更新。
-- Logger 的 Sink 列表构造后不应原地修改；需要不同组合时创建新 Logger。
-- `St` Sink 只能用于单一执行上下文或单 Worker 异步路径。
-- AsyncLogger 必须由 `shared_ptr` 管理，Worker 的生命周期必须覆盖所有日志提交。
-- 多 Worker 要求线程安全 Sink，并且不保证消息顺序。
-- 异步 Flush 不提供调用返回时的完成屏障，退出前应 Drain 并销毁 Worker。
-- 文件 Sink 不提供多进程写入协调。
-- 文件事件回调不要重入同一个 Sink。
-- Registry 的默认 Logger 不能删除；`shutdown()` 后会安装一个新的默认 Logger。
+- A synchronous logger can be called from several threads, but shared sinks must be the `Mt` variant or be synchronized by the caller.
+- The logger level, flush level, sink levels and error handler support concurrent reads and updates.
+- A logger's sink list should not be modified in place after construction; create a new logger for a different combination.
+- `St` sinks are only for a single execution context or a single-worker asynchronous path.
+- An AsyncLogger must be managed by `shared_ptr`, and the worker's lifetime must cover every log submission.
+- Multiple workers require thread-safe sinks and do not guarantee message order.
+- An asynchronous flush is not a completion barrier when the call returns; drain and destroy the worker before exit.
+- File sinks do not coordinate writes from several processes.
+- File event callbacks must not re-enter the same sink.
+- The Registry's default logger cannot be removed; `shutdown()` installs a new default logger.
+- After the Registry singleton is destroyed during static destruction, static objects destroyed later can
+  still call the logging macros, global logging functions,
+  `defaultLogger()` and `flushAll()`: log messages are silently dropped, `defaultLogger()` returns a logger
+  without sinks, and no destroyed object is accessed.
+- To change the format or sinks of an asynchronous logger, use `setFormatter()` / `configureSinks()`; do not operate on the sinks directly from other threads.
 
-## 示例索引
+### fork and child processes
 
-| 示例 | 内容 |
+- `fork()` followed immediately by `exec()` (including `posix_spawn`, `system()` and `popen()`) is
+  supported. By default `NOVAINFRA_PREVENT_CHILD_FD=ON`, so log files are opened with `O_CLOEXEC`; after
+  exec the child does not inherit the log file descriptors and cannot keep a log file open after the parent
+  rotates it.
+- Continuing to use the logger in a child after `fork()` without `exec()` is **not supported**: the child
+  copies only the thread that called `fork()`, so the asynchronous worker threads do not exist and mutexes
+  that were held may never be released. For multi-process logging, create a new logger and sinks in the
+  child (and do not use the inherited asynchronous worker), or start the child through exec.
+- Set `NOVAINFRA_PREVENT_CHILD_FD=OFF` to restore inheritable descriptors; this option changes the ABI tag (`_inheritfd`).
+
+## Example index
+
+| Example | Content |
 |---|---|
-| [`logger_example.cpp`](../modules/logger/examples/core/logger_example.cpp) | 同步控制台与文件、多 Sink、宏和 fmt 参数 |
-| [`backtrace_example.cpp`](../modules/logger/examples/core/backtrace_example.cpp) | Backtrace 缓冲与重放 |
-| [`registry_example.cpp`](../modules/logger/examples/core/registry_example.cpp) | 全局配置、默认与命名 Logger |
-| [`async_logger_example.cpp`](../modules/logger/examples/async/async_logger_example.cpp) | 异步控制台与文件 Logger |
-| [`async_st_logger_example.cpp`](../modules/logger/examples/async/async_st_logger_example.cpp) | 多生产者配合单 Worker 和 `St` Sink |
-| [`async_overflow_example.cpp`](../modules/logger/examples/async/async_overflow_example.cpp) | 三种队列溢出策略和计数器 |
-| [`rotating_file_sink_example.cpp`](../modules/logger/examples/sinks/rotating_file_sink_example.cpp) | 文件滚动和历史文件 |
-| [`file_events_example.cpp`](../modules/logger/examples/sinks/file_events_example.cpp) | 文件回调和 IO 错误处理 |
-| [`custom_sink_formatter_example.cpp`](../modules/logger/examples/extensions/custom_sink_formatter_example.cpp) | 自定义 Sink 与 Formatter |
+| [`logger_example.cpp`](../modules/logger/examples/core/logger_example.cpp) | Synchronous console and file, multiple sinks, macros and fmt arguments |
+| [`backtrace_example.cpp`](../modules/logger/examples/core/backtrace_example.cpp) | Backtrace buffering and replay |
+| [`registry_example.cpp`](../modules/logger/examples/core/registry_example.cpp) | Global configuration, default and named loggers |
+| [`async_logger_example.cpp`](../modules/logger/examples/async/async_logger_example.cpp) | Asynchronous console and file loggers |
+| [`async_st_logger_example.cpp`](../modules/logger/examples/async/async_st_logger_example.cpp) | Multiple producers with a single worker and an `St` sink |
+| [`async_overflow_example.cpp`](../modules/logger/examples/async/async_overflow_example.cpp) | The three queue overflow policies and their counters |
+| [`rotating_file_sink_example.cpp`](../modules/logger/examples/sinks/rotating_file_sink_example.cpp) | File rotation and history files |
+| [`file_events_example.cpp`](../modules/logger/examples/sinks/file_events_example.cpp) | File callbacks and I/O error handling |
+| [`custom_sink_formatter_example.cpp`](../modules/logger/examples/extensions/custom_sink_formatter_example.cpp) | Custom sink and Formatter |
 
-### 基准计时口径
+### Benchmark timing
 
-吞吐场景的 `batch-mean p95` 是批量平均值的分位数。逐消息异步场景测量入队前到 sink 的 P50/P95/P99，包含格式化、排队和 sink 解析索引的开销，并报告进程峰值 RSS。回溯缓冲持有自己的 source 字符串；转入异步队列时复制这些字符串，直接日志宏仍使用静态 source 优化。
+In the throughput scenarios, `batch-mean p95` is a percentile of per-batch averages. The per-message
+asynchronous scenario measures P50/P95/P99 latency from just before enqueueing to the sink, which includes
+formatting, queueing and the sink's index lookup, and also reports the peak RSS of the process. Backtrace
+buffers own their source strings and copy them when moving messages to the asynchronous queue; direct calls
+to the logging macros keep the optimization of using static source strings.

@@ -2,15 +2,18 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-NovaInfra is a modular C++17 infrastructure library for Linux applications, providing
-independently adoptable building blocks for logging, configuration, concurrency, events,
-state machines, and SQLite data access.
+NovaInfra is a modular C++17 infrastructure library for Linux applications. It covers
+logging, configuration, thread pools, events, state machines, and SQLite access, and each
+module can be adopted on its own.
 
-The project emphasizes small, well-defined module boundaries, RAII resource management,
-bounded queues, explicit lifecycles, and injectable executors. Applications can link only
-the modules they need, or combine them into a complete in-process infrastructure runtime.
+Modules are small and have clear boundaries. Resources are managed with RAII, queues are
+bounded, lifecycles are explicit, and components that need worker threads accept an injected
+executor. Applications link only the modules they need, or combine several of them in one
+process.
 
-> The current release supports Linux only and requires C++17 and CMake 3.21 or later.
+> The current release supports Linux only and requires C++17 and CMake 3.24 or later.
+> NovaInfra is pre-1.0: every 0.x minor release may break the API and ABI. See
+> [CHANGELOG.md](CHANGELOG.md) before upgrading.
 
 ## Modules
 
@@ -26,7 +29,8 @@ the modules they need, or combine them into a complete in-process infrastructure
 
 ## Architecture
 
-The module dependencies are as follows:
+Every module depends on Core. EventBus and StateMachine run asynchronous work on an injected
+executor, usually a ThreadPool:
 
 ```mermaid
 graph TD
@@ -55,10 +59,10 @@ graph TD
     SM -.inject executor.-> Pool
 ```
 
-`Logger` and `SqlitePool` manage their own background resources; `EventBus` and
-`StateMachineRuntime` do not create workers — the application injects a `ThreadPool` or
-another executor. `Config` handles configuration loading and snapshot publishing and does
-not depend on the other business infrastructure modules.
+`Logger` and `SqlitePool` manage their own background resources. `EventBus` and
+`StateMachineRuntime` create no workers; the application passes them a `ThreadPool` or
+another executor. `Config` loads configuration and publishes snapshots, and depends on no
+module other than Core.
 
 See the [overall architecture document](docs/architecture.md) for the complete layering,
 data flow, and per-module design notes.
@@ -66,47 +70,60 @@ data flow, and per-module design notes.
 ## Requirements
 
 - Linux operating system.
-- CMake 3.21 or later; Ninja is recommended.
+- CMake 3.24 or later; Ninja is recommended.
 - A compiler with C++17 support and pthreads.
 - SQLite3 development libraries when `SqlitePool` is enabled (the default); the corresponding
   SQLCipher and crypto libraries when using SQLCipher.
-- The first configuration downloads pinned source for fmt, toml++, and (for test builds)
-  GoogleTest.
+- fmt >= 10 (Logger), toml++ >= 3 (Config, private) and, for test builds, GoogleTest.
+  Installed packages are found with `find_package` first. Missing ones are downloaded at a
+  pinned version (fmt 12.2.0, toml++ 3.4.0, GoogleTest 1.15.2) unless
+  `NOVAINFRA_FETCH_DEPS=OFF`.
 
 ## Quick Start
 
 ### Build and Test
 
-The repository provides Debug and Release Ninja presets. On the first configuration, CMake
-fetches the third-party headers and test framework pinned by the project, so a working
-network connection is required.
+The repository provides Ninja presets: `linux-ninja-debug`, `linux-ninja-release`,
+`linux-ninja-shared` (shared libraries), `linux-ninja-asan`, `linux-ninja-tsan`, and
+`linux-ninja-offline` (no downloads; all dependencies must be installed). Presets enable
+tests and `-Werror`.
 
 ```bash
 cmake --preset linux-ninja-debug
-cmake --build --preset build-linux-ninja-debug -j2
-ctest --test-dir build/linux-ninja-debug --output-on-failure
+cmake --build --preset build-linux-ninja-debug
+ctest --preset test-linux-ninja-debug
 ```
+
+A top-level build generates `compile_commands.json` by default, and every configure and build points
+`build/compile_commands.json` at the build directory used last, so editors (clangd, VS Code
+C/C++) can read one fixed path. Pass `-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF` to turn this off.
 
 Release build and install:
 
 ```bash
 cmake --preset linux-ninja-release
-cmake --build --preset build-linux-ninja-release -j2
-cmake --install build/linux-ninja-release
+cmake --build --preset build-linux-ninja-release
+cmake --install build/linux-ninja-release --prefix /opt/novainfra
 ```
 
-The default install prefix is `install/novainfra`. You can also specify another path at
-configuration time with `-DCMAKE_INSTALL_PREFIX=<prefix>`.
+Presets install into `install/<preset>` by default; plain `cmake` builds use the standard
+`CMAKE_INSTALL_PREFIX` (for example `/usr/local`).
+
+The test suite includes `Package.*` tests that install the build into a private prefix and
+build a consumer against it with `find_package`, so package breakage is caught by `ctest`.
+
+On kernels with a high `vm.mmap_rnd_bits`, TSan binaries abort with "unexpected memory
+mapping". Run the TSan tests with `setarch "$(uname -m)" -R ctest ...` or lower the sysctl.
 
 ### Use in an External Project
 
 After installation, obtain the exported CMake targets via `find_package`:
 
 ```cmake
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.24)
 project(example LANGUAGES CXX)
 
-find_package(NovaInfra CONFIG REQUIRED)
+find_package(NovaInfra 0.2 CONFIG REQUIRED COMPONENTS Logger ThreadPool)
 
 add_executable(example main.cpp)
 target_compile_features(example PRIVATE cxx_std_17)
@@ -121,21 +138,37 @@ cmake -S . -B build -G Ninja \
   -DCMAKE_PREFIX_PATH=/path/to/NovaInfra/install/novainfra
 ```
 
-A module's public headers and dependencies are propagated automatically through the exported
-targets. Logger uses the project's built-in header-only fmt, so consumers do not need to find
-or link fmt separately.
+`COMPONENTS` is optional; a requested component that the installation does not contain makes
+`find_package` fail with a clear message. Version matching follows the 0.x rule: 0.2 only
+accepts 0.2.x.
+
+A module's public headers and dependencies are propagated through the exported targets.
+Logger links `fmt::fmt` publicly: if NovaInfra found an installed fmt, that same fmt must be
+on the consumer's `CMAKE_PREFIX_PATH`; if NovaInfra downloaded fmt, it is installed alongside
+NovaInfra.
+
+NovaInfra can also be consumed from source with `add_subdirectory()` or `FetchContent`. As a
+subproject it builds only the libraries: tests, examples and install rules default to OFF.
+
+```cmake
+set(NOVAINFRA_ENABLE_SQLITE_POOL OFF)
+add_subdirectory(third_party/NovaInfra)
+target_link_libraries(app PRIVATE NovaInfra::Logger)
+```
+
+All headers live under `<novainfra/...>`, for example `#include <novainfra/logger/log.h>`.
 
 ## Usage Examples
 
 ### Logger
 
 ```cpp
-#include <logger/log.h>
+#include <novainfra/logger/log.h>
 
 int main()
 {
     auto logger = novainfra::log::factories::createConsoleLoggerMt("app");
-    logger->setLevel(novainfra::log::Level::INFO);
+    logger->setLevel(novainfra::log::Level::Info);
     logger->info("server started on port {}", 8080);
     logger->flush();
 }
@@ -144,7 +177,7 @@ int main()
 ### ThreadPool
 
 ```cpp
-#include <thread_pool/thread_pool.h>
+#include <novainfra/thread_pool/thread_pool.h>
 
 int main()
 {
@@ -158,7 +191,7 @@ int main()
 ### Config
 
 ```cpp
-#include <config/config.h>
+#include <novainfra/config/config.h>
 
 #include <cstdint>
 #include <string>
@@ -184,7 +217,7 @@ int main(int argc, const char **argv)
 ### EventBus
 
 ```cpp
-#include <event_bus/event_bus.h>
+#include <novainfra/event_bus/event_bus.h>
 
 struct DeviceState { int value = 0; };
 
@@ -209,33 +242,47 @@ All modules are enabled by default and can be turned off as needed:
 
 ```bash
 cmake -S . -B build/minimal -G Ninja \
-  -DMODULES_LOGGER_ENABLE=ON \
-  -DMODULES_CONFIG_ENABLE=ON \
-  -DMODULES_THREAD_POOL_ENABLE=ON \
-  -DMODULES_SQLITE_POOL_ENABLE=OFF \
-  -DMODULES_EVENT_BUS_ENABLE=OFF \
-  -DMODULES_STATE_MACHINE_ENABLE=OFF
+  -DNOVAINFRA_ENABLE_SQLITE_POOL=OFF \
+  -DNOVAINFRA_ENABLE_EVENT_BUS=OFF \
+  -DNOVAINFRA_ENABLE_STATE_MACHINE=OFF
 ```
 
-Main switches:
+Every option is prefixed with `NOVAINFRA_`. The 0.1 names (`MODULES_*_ENABLE`,
+`SQLITE_BACKEND`, `SQLCIPHER_CRYPTO`, `BUILD_BENCHMARKS`, `ENABLE_SANITIZERS`) are still
+accepted with a deprecation warning.
+
+Project options:
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `MODULES_LOGGER_ENABLE` | `ON` | Enable Logger |
-| `MODULES_CONFIG_ENABLE` | `ON` | Enable Config |
-| `MODULES_THREAD_POOL_ENABLE` | `ON` | Enable ThreadPool |
-| `MODULES_SQLITE_POOL_ENABLE` | `ON` | Enable SqlitePool |
-| `MODULES_EVENT_BUS_ENABLE` | `ON` | Enable EventBus |
-| `MODULES_STATE_MACHINE_ENABLE` | `ON` | Enable StateMachine |
-| `NOVAINFRA_NO_EXCEPTIONS` | `OFF` | Build with `-fno-exceptions`; error-handling semantics change |
-| `NOVAINFRA_SANITIZER` | `NONE` | `ADDRESS` enables ASan+UBSan; `THREAD` enables TSan separately |
+| `NOVAINFRA_ENABLE_<MODULE>` | `ON` | `LOGGER`, `CONFIG`, `THREAD_POOL`, `SQLITE_POOL`, `EVENT_BUS`, `STATE_MACHINE` |
+| `NOVAINFRA_BUILD_TESTS` | top-level: `BUILD_TESTING`, else `OFF` | Build the test suite |
+| `NOVAINFRA_BUILD_EXAMPLES` | top-level only | Default for every `NOVAINFRA_<MODULE>_BUILD_EXAMPLES` |
+| `NOVAINFRA_BUILD_BENCHMARKS` | `OFF` | Default for every `NOVAINFRA_<MODULE>_BUILD_BENCHMARKS` |
+| `NOVAINFRA_INSTALL` | top-level only | Generate install rules |
+| `NOVAINFRA_FETCH_DEPS` | `ON` | Download missing dependencies; `OFF` requires installed packages |
+| `NOVAINFRA_WARNINGS_AS_ERRORS` | `OFF` | Add `-Werror` to NovaInfra's own code (ON in presets/CI) |
+| `NOVAINFRA_SANITIZER` | `NONE` | `ADDRESS` (ASan+UBSan) or `THREAD`; applies to NovaInfra's own build only |
 | `NOVAINFRA_ENABLE_IPO` | `OFF` | Enable compiler-supported IPO in Release builds |
-| `SQLITE_BACKEND` | `plain` | Choose `plain`, `sqlcipher`, or `auto` |
+| `NOVAINFRA_SQLITE_BACKEND` | `plain` | `plain`, `sqlcipher`, or `auto` (warns when it falls back to plain) |
+| `NOVAINFRA_SQLCIPHER_CRYPTO` | `openssl` | Crypto library for a bundled SQLCipher amalgamation |
 
-Examples and benchmarks can also be toggled individually, for example
-`NOVAINFRA_LOGGER_BUILD_EXAMPLES`, `NOVAINFRA_EVENT_BUS_BUILD_BENCHMARKS`,
-`NOVAINFRA_THREAD_POOL_BUILD_BENCHMARKS`, and `NOVAINFRA_SQLITE_POOL_BUILD_BENCHMARKS`.
-Modules such as Logger, Config, and StateMachine provide their own examples switches as well.
+ABI-affecting options. They change code in public headers, so they are recorded in the
+generated `<novainfra/core/build_config.h>` and in the inline ABI namespace (for example
+`novainfra::v0_2_notid`). Code built against a differently configured NovaInfra fails to link
+instead of misbehaving:
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `NOVAINFRA_NO_EXCEPTIONS` | `OFF` | Build NovaInfra with `-fno-exceptions`; error-handling semantics change |
+| `NOVAINFRA_NO_THREAD_ID` | `OFF` | Do not record thread ids in log messages |
+| `NOVAINFRA_NO_TLS` | `OFF` | Do not use thread-local caches |
+| `NOVAINFRA_CLOCK_COARSE` | `OFF` | Use `CLOCK_REALTIME_COARSE` for log timestamps |
+| `NOVAINFRA_NO_TZ_OFFSET` | `OFF` | Omit the `%z` timezone offset |
+| `NOVAINFRA_PREVENT_CHILD_FD` | `ON` | Open log files with `O_CLOEXEC` so `fork()`+`exec()` children do not inherit them |
+
+Shared builds (`BUILD_SHARED_LIBS=ON`) export only the public API (hidden visibility by
+default) and use versioned SONAMEs such as `libnovainfra_logger.so.0.2`.
 
 ### Benchmarks
 
@@ -244,25 +291,17 @@ a Release configuration as an example:
 
 ```bash
 cmake -S . -B build/performance -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DNOVAINFRA_CONFIG_BUILD_BENCHMARKS=ON \
-  -DNOVAINFRA_LOGGER_BUILD_BENCHMARKS=ON \
-  -DNOVAINFRA_THREAD_POOL_BUILD_BENCHMARKS=ON \
-  -DNOVAINFRA_SQLITE_POOL_BUILD_BENCHMARKS=ON \
-  -DNOVAINFRA_EVENT_BUS_BUILD_BENCHMARKS=ON
+  -DNOVAINFRA_BUILD_BENCHMARKS=ON
 cmake --build build/performance
 ```
 
-Benchmarks establish a throughput baseline on the current machine and do not represent the
-performance of specific business workloads. New per-operation or per-task P50/P95/P99 metrics
-and peak process RSS have been added; the original batched quantiles are labeled
-`batch-mean p95`.
+The results are a throughput baseline for the machine they run on, not a prediction for real
+workloads. Benchmarks report per-operation or per-task P50/P95/P99 latency and the peak RSS of
+the process. Values labeled `batch-mean p95` are percentiles of per-batch averages, not of
+individual operations.
 
-Sanitizers use a separate build directory: `-DNOVAINFRA_SANITIZER=ADDRESS` or `THREAD`, which
-cannot be mixed. The legacy switch `ENABLE_SANITIZERS=ON` maps to ADDRESS. The CMake presets
-use a schema compatible with the minimum version 3.21.
-
-See the [module audit and optimization record](docs/audit-2026-10.md) for complete module
-conclusions, fixed issues, and verification records.
+Sanitizers use a separate build directory (`linux-ninja-asan` / `linux-ninja-tsan`). Their
+flags apply to NovaInfra's own targets and are not exported to consumers.
 
 ## Directory Structure
 
@@ -278,6 +317,9 @@ NovaInfra/
 │   └── state_machine/
 ├── docs/
 ├── cmake/
+├── tests/            # package / install integration tests
+├── .github/workflows/
+├── CHANGELOG.md
 ├── CMakeLists.txt
 ├── CMakePresets.json
 └── README.md
@@ -290,7 +332,7 @@ Each module directory contains its own public headers, implementation, examples,
 
 The project includes or fetches the following third-party components:
 
-- fmt 12.2.0, used header-only by Logger.
+- fmt (>= 10; 12.2.0 when downloaded), linked by Logger as `fmt::fmt`.
 - toml++ 3.4.0, Config's private TOML parsing dependency.
 - GoogleTest 1.15.2, used when test builds are enabled.
 - Boost.SML, a single-header library vendored with the source in StateMachine.

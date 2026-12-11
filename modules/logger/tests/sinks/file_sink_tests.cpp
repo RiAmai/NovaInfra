@@ -1,6 +1,6 @@
-#include <logger/sinks/basic_file_sink.h>
-#include <logger/logger.h>
-#include <core/os_utils.h>
+#include <novainfra/logger/sinks/basic_file_sink.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/core/os_utils.h>
 
 #include <gtest/gtest.h>
 

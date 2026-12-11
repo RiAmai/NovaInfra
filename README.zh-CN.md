@@ -2,29 +2,31 @@
 
 [English](README.md) | **简体中文**
 
-NovaInfra 是面向 Linux 应用的模块化 C++17 基础设施库，提供日志、配置、并发、事件、状态机和
-SQLite 数据访问等可独立接入的基础组件。
+NovaInfra 是面向 Linux 应用的模块化 C++17 基础设施库，包含日志、配置、线程池、事件、状态机和
+SQLite 访问等模块，每个模块都可以单独接入。
 
-项目强调小而明确的模块边界、RAII 资源管理、有界队列、显式生命周期和可注入的执行器。应用可以
-只链接需要的模块，也可以组合成完整的进程内基础设施运行时。
+模块小、边界清楚。资源用 RAII 管理，队列有上限，生命周期显式可控，需要工作线程的组件由调用方
+注入执行器。应用只链接用到的模块，也可以在一个进程里组合使用多个模块。
 
-> 当前版本仅支持 Linux，要求 C++17 和 CMake 3.21 或更高版本。
+> 当前版本仅支持 Linux，要求 C++17 和 CMake 3.24 或更高版本。
+> NovaInfra 尚未到 1.0：每个 0.x 次版本都可能破坏 API 和 ABI，升级前请先看
+> [变更日志](CHANGELOG.zh-CN.md)。
 
 ## 模块
 
 | 模块 | CMake target | 主要能力 | 文档 |
 | --- | --- | --- | --- |
-| Core | `NovaInfra::Core` | 公共类型、宏、断言、平台工具、队列和 header-only 基础设施 | [Core 文档](docs/core.md) |
-| Logger | `NovaInfra::Logger` | 同步/异步日志、控制台和文件 Sink、格式化、Registry、Backtrace | [Logger 文档](docs/logger.md) |
-| Config | `NovaInfra::Config` | TOML、环境变量和命令行分层加载，Schema 校验，不可变快照和文件监听 | [Config 文档](docs/config.md) |
-| ThreadPool | `NovaInfra::ThreadPool` | 固定 worker、有界队列、阻塞/非阻塞提交、`future` 和 drain shutdown | [ThreadPool 文档](docs/thread_pool.md) |
-| SqlitePool | `NovaInfra::SqlitePool` | 独占写连接、只读连接池、预编译语句、事务、WAL 和健康检查 | [SqlitePool 文档](docs/sqlite_pool.md) |
-| EventBus | `NovaInfra::EventBus` | 类型安全事件发布、RAII 订阅、异步队列、背压和错误统计 | [EventBus 文档](docs/event_bus.md) |
-| StateMachine | `NovaInfra::StateMachine` | 基于 Boost.SML 的编译期状态图和有界异步 Runtime | [StateMachine 文档](docs/state_machine.md) |
+| Core | `NovaInfra::Core` | 公共类型、宏、断言、平台工具、队列和 header-only 基础设施 | [Core 文档](docs/core.zh-CN.md) |
+| Logger | `NovaInfra::Logger` | 同步/异步日志、控制台和文件 Sink、格式化、Registry、Backtrace | [Logger 文档](docs/logger.zh-CN.md) |
+| Config | `NovaInfra::Config` | TOML、环境变量和命令行分层加载，Schema 校验，不可变快照和文件监听 | [Config 文档](docs/config.zh-CN.md) |
+| ThreadPool | `NovaInfra::ThreadPool` | 固定 worker、有界队列、阻塞/非阻塞提交、`future` 和 drain shutdown | [ThreadPool 文档](docs/thread_pool.zh-CN.md) |
+| SqlitePool | `NovaInfra::SqlitePool` | 独占写连接、只读连接池、预编译语句、事务、WAL 和健康检查 | [SqlitePool 文档](docs/sqlite_pool.zh-CN.md) |
+| EventBus | `NovaInfra::EventBus` | 类型安全事件发布、RAII 订阅、异步队列、背压和错误统计 | [EventBus 文档](docs/event_bus.zh-CN.md) |
+| StateMachine | `NovaInfra::StateMachine` | 基于 Boost.SML 的编译期状态图和有界异步 Runtime | [StateMachine 文档](docs/state_machine.zh-CN.md) |
 
 ## 架构
 
-模块依赖关系如下：
+所有模块都依赖 Core。EventBus 和 StateMachine 的异步工作运行在注入的执行器上，通常是 ThreadPool：
 
 ```mermaid
 graph TD
@@ -53,51 +55,65 @@ graph TD
     SM -.注入 executor.-> Pool
 ```
 
-`Logger` 和 `SqlitePool` 管理各自需要的后台资源；`EventBus` 和 `StateMachineRuntime` 不创建 worker，
-由应用注入 `ThreadPool` 或其他执行器。`Config` 负责配置读取和快照发布，不依赖其他业务基础模块。
+`Logger` 和 `SqlitePool` 自己管理后台资源；`EventBus` 和 `StateMachineRuntime` 不创建 worker，
+由应用传入 `ThreadPool` 或其他执行器。`Config` 负责读取配置和发布快照，除 Core 外不依赖其他模块。
 
-完整的分层、数据流和各模块设计说明见 [总体架构文档](docs/architecture.md)。
+完整的分层、数据流和各模块设计说明见 [总体架构文档](docs/architecture.zh-CN.md)。
 
 ## 环境要求
 
 - Linux 操作系统。
-- CMake 3.21 或更高版本，推荐使用 Ninja。
+- CMake 3.24 或更高版本，推荐使用 Ninja。
 - 支持 C++17 的编译器和 pthreads。
 - 默认启用 `SqlitePool` 时，需要 SQLite3 开发库；使用 SQLCipher 时需要对应的 SQLCipher 和加密库。
-- 首次配置会下载 fmt、toml++ 和（测试构建所需的）GoogleTest 固定版本源码。
+- fmt >= 10（Logger）、toml++ >= 3（Config 私有依赖），测试构建还需要 GoogleTest。
+  优先通过 `find_package` 查找已安装的包；找不到时下载固定版本（fmt 12.2.0、toml++ 3.4.0、
+  GoogleTest 1.15.2）。设置 `NOVAINFRA_FETCH_DEPS=OFF` 可禁止下载。
 
 ## 快速开始
 
 ### 构建和测试
 
-仓库提供 Debug 和 Release 的 Ninja preset。首次配置时，CMake 会获取项目锁定的第三方头文件和测试框架，
-因此需要可用的网络连接。
+仓库提供以下 Ninja preset：`linux-ninja-debug`、`linux-ninja-release`、`linux-ninja-shared`（动态库）、
+`linux-ninja-asan`、`linux-ninja-tsan`，以及 `linux-ninja-offline`（不下载，所有依赖须已安装）。
+preset 默认开启测试和 `-Werror`。
 
 ```bash
 cmake --preset linux-ninja-debug
-cmake --build --preset build-linux-ninja-debug -j2
-ctest --test-dir build/linux-ninja-debug --output-on-failure
+cmake --build --preset build-linux-ninja-debug
+ctest --preset test-linux-ninja-debug
 ```
+
+作为顶层项目构建时默认生成 `compile_commands.json`，每次 configure 和 build 都会把
+`build/compile_commands.json` 指向最近一次使用的构建目录，编辑器（clangd、VS Code C/C++）只需读取这一个固定路径。
+传入 `-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF` 可关闭。
 
 Release 构建和安装：
 
 ```bash
 cmake --preset linux-ninja-release
-cmake --build --preset build-linux-ninja-release -j2
-cmake --install build/linux-ninja-release
+cmake --build --preset build-linux-ninja-release
+cmake --install build/linux-ninja-release --prefix /opt/novainfra
 ```
 
-默认安装前缀为 `install/novainfra`。也可以在配置时通过 `-DCMAKE_INSTALL_PREFIX=<prefix>` 指定其他路径。
+使用 preset 时默认安装到 `install/<preset>`；直接用 `cmake` 构建时使用标准的 `CMAKE_INSTALL_PREFIX`
+（例如 `/usr/local`）。
+
+测试集包含 `Package.*` 测试：它们把构建结果安装到私有前缀，再用 `find_package` 构建一个使用方，
+打包问题会直接在 `ctest` 中暴露。
+
+在 `vm.mmap_rnd_bits` 较高的新内核上，TSan 程序会报 "unexpected memory mapping" 并退出。
+可以用 `setarch "$(uname -m)" -R ctest ...` 运行 TSan 测试，或调低该 sysctl。
 
 ### 在外部项目中使用
 
 安装后通过 `find_package` 获取导出的 CMake targets：
 
 ```cmake
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.24)
 project(example LANGUAGES CXX)
 
-find_package(NovaInfra CONFIG REQUIRED)
+find_package(NovaInfra 0.2 CONFIG REQUIRED COMPONENTS Logger ThreadPool)
 
 add_executable(example main.cpp)
 target_compile_features(example PRIVATE cxx_std_17)
@@ -111,20 +127,35 @@ cmake -S . -B build -G Ninja \
   -DCMAKE_PREFIX_PATH=/path/to/NovaInfra/install/novainfra
 ```
 
-模块的公共头文件和依赖会通过导出的 target 自动传递。Logger 使用项目内置的 header-only fmt，使用方
-不需要单独查找或链接 fmt。
+`COMPONENTS` 可省略；请求的组件不在本次安装中时，`find_package` 会失败并给出明确提示。版本匹配遵循
+0.x 规则：0.2 只接受 0.2.x。
+
+模块的公共头文件和依赖会通过导出的 target 传递。Logger 以 PUBLIC 方式链接 `fmt::fmt`：如果
+NovaInfra 构建时使用的是已安装的 fmt，使用方的 `CMAKE_PREFIX_PATH` 中也要能找到同一个 fmt；如果是
+NovaInfra 自己下载的 fmt，它会随 NovaInfra 一起安装。
+
+也可以通过 `add_subdirectory()` 或 `FetchContent` 从源码使用 NovaInfra。作为子项目时只构建库本身，
+测试、示例和安装规则默认关闭。
+
+```cmake
+set(NOVAINFRA_ENABLE_SQLITE_POOL OFF)
+add_subdirectory(third_party/NovaInfra)
+target_link_libraries(app PRIVATE NovaInfra::Logger)
+```
+
+所有头文件都位于 `<novainfra/...>` 下，例如 `#include <novainfra/logger/log.h>`。
 
 ## 使用示例
 
 ### Logger
 
 ```cpp
-#include <logger/log.h>
+#include <novainfra/logger/log.h>
 
 int main()
 {
     auto logger = novainfra::log::factories::createConsoleLoggerMt("app");
-    logger->setLevel(novainfra::log::Level::INFO);
+    logger->setLevel(novainfra::log::Level::Info);
     logger->info("server started on port {}", 8080);
     logger->flush();
 }
@@ -133,7 +164,7 @@ int main()
 ### ThreadPool
 
 ```cpp
-#include <thread_pool/thread_pool.h>
+#include <novainfra/thread_pool/thread_pool.h>
 
 int main()
 {
@@ -147,7 +178,7 @@ int main()
 ### Config
 
 ```cpp
-#include <config/config.h>
+#include <novainfra/config/config.h>
 
 #include <cstdint>
 #include <string>
@@ -173,7 +204,7 @@ int main(int argc, const char **argv)
 ### EventBus
 
 ```cpp
-#include <event_bus/event_bus.h>
+#include <novainfra/event_bus/event_bus.h>
 
 struct DeviceState { int value = 0; };
 
@@ -197,32 +228,45 @@ int main()
 
 ```bash
 cmake -S . -B build/minimal -G Ninja \
-  -DMODULES_LOGGER_ENABLE=ON \
-  -DMODULES_CONFIG_ENABLE=ON \
-  -DMODULES_THREAD_POOL_ENABLE=ON \
-  -DMODULES_SQLITE_POOL_ENABLE=OFF \
-  -DMODULES_EVENT_BUS_ENABLE=OFF \
-  -DMODULES_STATE_MACHINE_ENABLE=OFF
+  -DNOVAINFRA_ENABLE_SQLITE_POOL=OFF \
+  -DNOVAINFRA_ENABLE_EVENT_BUS=OFF \
+  -DNOVAINFRA_ENABLE_STATE_MACHINE=OFF
 ```
 
-主要开关：
+所有选项都带 `NOVAINFRA_` 前缀。0.1 的旧名称（`MODULES_*_ENABLE`、`SQLITE_BACKEND`、
+`SQLCIPHER_CRYPTO`、`BUILD_BENCHMARKS`、`ENABLE_SANITIZERS`）仍然可用，但会输出弃用警告。
+
+项目选项：
 
 | 选项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `MODULES_LOGGER_ENABLE` | `ON` | 启用 Logger |
-| `MODULES_CONFIG_ENABLE` | `ON` | 启用 Config |
-| `MODULES_THREAD_POOL_ENABLE` | `ON` | 启用 ThreadPool |
-| `MODULES_SQLITE_POOL_ENABLE` | `ON` | 启用 SqlitePool |
-| `MODULES_EVENT_BUS_ENABLE` | `ON` | 启用 EventBus |
-| `MODULES_STATE_MACHINE_ENABLE` | `ON` | 启用 StateMachine |
-| `NOVAINFRA_NO_EXCEPTIONS` | `OFF` | 使用 `-fno-exceptions` 构建；错误处理语义会改变 |
-| `NOVAINFRA_SANITIZER` | `NONE` | `ADDRESS` 启用 ASan+UBSan，`THREAD` 单独启用 TSan |
+| `NOVAINFRA_ENABLE_<MODULE>` | `ON` | `LOGGER`、`CONFIG`、`THREAD_POOL`、`SQLITE_POOL`、`EVENT_BUS`、`STATE_MACHINE` |
+| `NOVAINFRA_BUILD_TESTS` | 顶层项目取 `BUILD_TESTING`，否则 `OFF` | 构建测试 |
+| `NOVAINFRA_BUILD_EXAMPLES` | 仅顶层项目开启 | 各 `NOVAINFRA_<MODULE>_BUILD_EXAMPLES` 的默认值 |
+| `NOVAINFRA_BUILD_BENCHMARKS` | `OFF` | 各 `NOVAINFRA_<MODULE>_BUILD_BENCHMARKS` 的默认值 |
+| `NOVAINFRA_INSTALL` | 仅顶层项目开启 | 生成安装规则 |
+| `NOVAINFRA_FETCH_DEPS` | `ON` | 下载缺失的依赖；`OFF` 时要求依赖已安装 |
+| `NOVAINFRA_WARNINGS_AS_ERRORS` | `OFF` | 对 NovaInfra 自身代码加 `-Werror`（preset 和 CI 中开启） |
+| `NOVAINFRA_SANITIZER` | `NONE` | `ADDRESS`（ASan+UBSan）或 `THREAD`；只作用于 NovaInfra 自身的构建 |
 | `NOVAINFRA_ENABLE_IPO` | `OFF` | 在 Release 构建中启用编译器支持的 IPO |
-| `SQLITE_BACKEND` | `plain` | 选择 `plain`、`sqlcipher` 或 `auto` |
+| `NOVAINFRA_SQLITE_BACKEND` | `plain` | `plain`、`sqlcipher` 或 `auto`（回退到 plain 时给出警告） |
+| `NOVAINFRA_SQLCIPHER_CRYPTO` | `openssl` | 编译内置 SQLCipher amalgamation 时使用的加密库 |
 
-示例和 benchmark 也可以单独关闭或开启，例如 `NOVAINFRA_LOGGER_BUILD_EXAMPLES`、
-`NOVAINFRA_EVENT_BUS_BUILD_BENCHMARKS`、`NOVAINFRA_THREAD_POOL_BUILD_BENCHMARKS` 和
-`NOVAINFRA_SQLITE_POOL_BUILD_BENCHMARKS`。Logger、Config、StateMachine 等模块也提供对应的 examples 开关。
+影响 ABI 的选项。它们会改变公共头文件中的代码，因此记录在生成的 `<novainfra/core/build_config.h>`
+和内联 ABI 命名空间中（例如 `novainfra::v0_2_notid`）。针对不同配置的 NovaInfra 编译出的代码会在
+链接时报错，而不是在运行时出问题：
+
+| 选项 | 默认值 | 说明 |
+| --- | --- | --- |
+| `NOVAINFRA_NO_EXCEPTIONS` | `OFF` | 使用 `-fno-exceptions` 构建 NovaInfra；错误处理语义会改变 |
+| `NOVAINFRA_NO_THREAD_ID` | `OFF` | 日志消息中不记录线程 id |
+| `NOVAINFRA_NO_TLS` | `OFF` | 不使用线程局部缓存 |
+| `NOVAINFRA_CLOCK_COARSE` | `OFF` | 日志时间戳使用 `CLOCK_REALTIME_COARSE` |
+| `NOVAINFRA_NO_TZ_OFFSET` | `OFF` | 省略 `%z` 时区偏移 |
+| `NOVAINFRA_PREVENT_CHILD_FD` | `ON` | 以 `O_CLOEXEC` 打开日志文件，`fork()`+`exec()` 的子进程不会继承 |
+
+动态库构建（`BUILD_SHARED_LIBS=ON`）默认隐藏符号，只导出公共 API，并使用带版本号的 SONAME，
+例如 `libnovainfra_logger.so.0.2`。
 
 ### Benchmark
 
@@ -230,19 +274,15 @@ Logger、Config、ThreadPool、SqlitePool 和 EventBus 提供可选 microbenchma
 
 ```bash
 cmake -S . -B build/performance -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DNOVAINFRA_CONFIG_BUILD_BENCHMARKS=ON \
-  -DNOVAINFRA_LOGGER_BUILD_BENCHMARKS=ON \
-  -DNOVAINFRA_THREAD_POOL_BUILD_BENCHMARKS=ON \
-  -DNOVAINFRA_SQLITE_POOL_BUILD_BENCHMARKS=ON \
-  -DNOVAINFRA_EVENT_BUS_BUILD_BENCHMARKS=ON
+  -DNOVAINFRA_BUILD_BENCHMARKS=ON
 cmake --build build/performance
 ```
 
-Benchmark 用于建立当前机器上的吞吐基线，不代表具体业务任务的性能。新增逐操作或逐任务 P50/P95/P99 和进程峰值 RSS；原批量分位数标为 `batch-mean p95`。
+Benchmark 结果只是当前机器上的吞吐基线，不能用来预估实际业务的性能。输出包括逐操作或逐任务的
+P50/P95/P99 延迟和进程峰值 RSS；标为 `batch-mean p95` 的值是按批次平均后再取的分位数，不是单次操作的分位数。
 
-Sanitizer 使用独立构建目录：`-DNOVAINFRA_SANITIZER=ADDRESS` 或 `THREAD`，不能混用。旧开关 `ENABLE_SANITIZERS=ON` 映射为 ADDRESS。CMake preset 使用与最低版本 3.21 兼容的 schema。
-
-完整模块结论、已修复问题和验证记录见 [模块审计与优化实施记录](docs/audit-2026-10.md)。
+Sanitizer 使用独立的构建目录（`linux-ninja-asan` / `linux-ninja-tsan`）。相关编译选项只作用于
+NovaInfra 自身的 target，不会导出给使用方。
 
 ## 目录结构
 
@@ -258,6 +298,9 @@ NovaInfra/
 │   └── state_machine/
 ├── docs/
 ├── cmake/
+├── tests/            # 打包与安装集成测试
+├── .github/workflows/
+├── CHANGELOG.md
 ├── CMakeLists.txt
 ├── CMakePresets.json
 └── README.md
@@ -269,7 +312,7 @@ NovaInfra/
 
 项目包含或获取以下第三方组件：
 
-- fmt 12.2.0，Logger 以 header-only 方式使用。
+- fmt（>= 10；自动下载时为 12.2.0），Logger 以 `fmt::fmt` 方式链接。
 - toml++ 3.4.0，Config 的私有 TOML 解析依赖。
 - GoogleTest 1.15.2，启用测试构建时使用。
 - Boost.SML，StateMachine 中随源码 vendored 的单头文件库。

@@ -1,6 +1,6 @@
-#include <logger/formatters/pattern_formatter.h>
+#include <novainfra/logger/formatters/pattern_formatter.h>
 
-#include <core/os_utils.h>
+#include <novainfra/core/os_utils.h>
 
 #include <algorithm>
 #include <array>
@@ -137,17 +137,17 @@ novainfra::Int64 fractionalPart(novainfra::SystemTimePoint timestamp)
 std::string_view levelToString(novainfra::log::Level level)
 {
     switch (level) {
-        case novainfra::log::Level::TRACE:
+        case novainfra::log::Level::Trace:
             return "TRACE";
-        case novainfra::log::Level::DEBUG:
+        case novainfra::log::Level::Debug:
             return "DEBUG";
-        case novainfra::log::Level::INFO:
+        case novainfra::log::Level::Info:
             return "INFO";
-        case novainfra::log::Level::WARN:
+        case novainfra::log::Level::Warn:
             return "WARN";
-        case novainfra::log::Level::ERROR:
+        case novainfra::log::Level::Error:
             return "ERROR";
-        case novainfra::log::Level::CRITICAL:
+        case novainfra::log::Level::Critical:
             return "CRITICAL";
         default:
             return "";

@@ -1,6 +1,6 @@
-#include <logger/factories/async_factory.h>
-#include <logger/sinks/base_sink.h>
-#include <logger/log.h>
+#include <novainfra/logger/factories/async_factory.h>
+#include <novainfra/logger/sinks/base_sink.h>
+#include <novainfra/logger/log.h>
 
 #include <atomic>
 #include <chrono>

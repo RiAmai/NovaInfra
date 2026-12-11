@@ -1,7 +1,7 @@
-#include <logger/sinks/base_sink.h>
-#include <logger/sinks/console_sink.h>
-#include <logger/logger.h>
-#include <logger/sinks/sink.h>
+#include <novainfra/logger/sinks/base_sink.h>
+#include <novainfra/logger/sinks/console_sink.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/sinks/sink.h>
 
 #include <gtest/gtest.h>
 
@@ -159,8 +159,8 @@ TEST(LoggerBaseline, SinkDefaultsToTrace)
 {
     RecordingSink sink;
 
-    EXPECT_EQ(sink.level(), novainfra::log::Level::TRACE);
-    EXPECT_TRUE(sink.shouldLog(novainfra::log::Level::TRACE));
+    EXPECT_EQ(sink.level(), novainfra::log::Level::Trace);
+    EXPECT_TRUE(sink.shouldLog(novainfra::log::Level::Trace));
 }
 
 TEST(LoggerBaseline, SinkCanCopyTransientMessageViews)
@@ -213,9 +213,9 @@ TEST(LoggerFormatting, FormatsArgumentsForAllLevelMethods)
     EXPECT_EQ(sink->messages, (std::vector<std::string>{"trace 1", "debug 0002", "info 3.50", "warn four",
                                                         "error 5", "critical 6"}));
     EXPECT_EQ(sink->levels, (std::vector<novainfra::log::Level>{
-                                novainfra::log::Level::TRACE, novainfra::log::Level::DEBUG,
-                                novainfra::log::Level::INFO, novainfra::log::Level::WARN,
-                                novainfra::log::Level::ERROR, novainfra::log::Level::CRITICAL}));
+                                novainfra::log::Level::Trace, novainfra::log::Level::Debug,
+                                novainfra::log::Level::Info, novainfra::log::Level::Warn,
+                                novainfra::log::Level::Error, novainfra::log::Level::Critical}));
 }
 
 TEST(LoggerFormatting, GenericLogAndDynamicFormatsAreSupported)
@@ -224,7 +224,7 @@ TEST(LoggerFormatting, GenericLogAndDynamicFormatsAreSupported)
     novainfra::log::Logger logger("format", sink);
     std::string dynamicFormat = "dynamic {}";
 
-    logger.log(novainfra::log::SourceLocation{"file.cpp", 12, "function"}, novainfra::log::Level::INFO,
+    logger.log(novainfra::log::SourceLocation{"file.cpp", 12, "function"}, novainfra::log::Level::Info,
                "generic {}", 1);
     logger.info(dynamicFormat, 2);
     logger.info(fmt::runtime(dynamicFormat), 3);
@@ -280,7 +280,7 @@ TEST(LoggerFormatting, LoggerLevelFilteringSkipsUserFormatter)
 {
     auto sink = std::make_shared<RecordingSink>();
     novainfra::log::Logger logger("format", sink);
-    logger.setLevel(novainfra::log::Level::ERROR);
+    logger.setLevel(novainfra::log::Level::Error);
     std::atomic<int> formatCount{0};
 
     logger.info("{}", CountingFormattedValue{7, &formatCount});
@@ -345,14 +345,14 @@ TEST(BaseSink, RejectsNullFormatterAtConstruction)
 TEST(LoggerFiltering, AppliesLoggerAndSinkThresholds)
 {
     auto sink = std::make_shared<RecordingSink>();
-    sink->setLevel(novainfra::log::Level::ERROR);
+    sink->setLevel(novainfra::log::Level::Error);
     novainfra::log::Logger logger("filter", sink);
-    logger.setLevel(novainfra::log::Level::WARN);
+    logger.setLevel(novainfra::log::Level::Warn);
 
     logger.info("logger filtered");
     logger.warn("sink filtered");
     logger.error("accepted");
-    logger.log({}, novainfra::log::Level::OFF, "off");
+    logger.log({}, novainfra::log::Level::Off, "off");
 
     EXPECT_EQ(sink->logCount, 1);
     EXPECT_EQ(sink->lastMessage.message, "accepted");
@@ -362,7 +362,7 @@ TEST(LoggerFlush, FlushesAtConfiguredLevelAndOnExplicitRequest)
 {
     auto sink = std::make_shared<RecordingSink>();
     novainfra::log::Logger logger("flush", sink);
-    logger.setFlushLevel(novainfra::log::Level::ERROR);
+    logger.setFlushLevel(novainfra::log::Level::Error);
 
     logger.info("no automatic flush");
     EXPECT_EQ(sink->flushCount, 0);
@@ -378,14 +378,14 @@ TEST(LoggerClone, PreservesConfigurationAndSharesSinks)
 {
     auto sink = std::make_shared<RecordingSink>();
     novainfra::log::Logger logger("original", sink);
-    logger.setLevel(novainfra::log::Level::WARN);
-    logger.setFlushLevel(novainfra::log::Level::ERROR);
+    logger.setLevel(novainfra::log::Level::Warn);
+    logger.setFlushLevel(novainfra::log::Level::Error);
 
     auto clone = logger.clone("clone");
 
     EXPECT_EQ(clone->name(), "clone");
-    EXPECT_EQ(clone->level(), novainfra::log::Level::WARN);
-    EXPECT_EQ(clone->flushLevel(), novainfra::log::Level::ERROR);
+    EXPECT_EQ(clone->level(), novainfra::log::Level::Warn);
+    EXPECT_EQ(clone->flushLevel(), novainfra::log::Level::Error);
     ASSERT_EQ(clone->sinks().size(), 1U);
     EXPECT_EQ(clone->sinks().front(), sink);
 }
@@ -486,8 +486,8 @@ TEST(LoggerConcurrency, LevelCanChangeWhileOtherThreadsLog)
     });
     std::thread configurator([&logger]() {
         for (int iteration = 0; iteration < kIterations; ++iteration) {
-            logger.setLevel((iteration % 2) == 0 ? novainfra::log::Level::TRACE
-                                                 : novainfra::log::Level::ERROR);
+            logger.setLevel((iteration % 2) == 0 ? novainfra::log::Level::Trace
+                                                 : novainfra::log::Level::Error);
         }
     });
 

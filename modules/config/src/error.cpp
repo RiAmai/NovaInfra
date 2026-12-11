@@ -1,4 +1,4 @@
-#include <config/error.h>
+#include <novainfra/config/error.h>
 
 #include <sstream>
 
@@ -13,43 +13,48 @@ std::string Error::message() const
             out << "\n";
         const auto &d = diagnostics[i];
 
-        // Error code prefix for better categorization
+        // Severity and error code prefix for better categorization
+        out << (d.severity == Severity::WARNING ? "[Config Warning - " : "[Config Error - ");
         switch (d.code) {
             case ErrorCode::FILE_NOT_FOUND:
-                out << "[Config Error - File Not Found] ";
+                out << "File Not Found] ";
                 break;
             case ErrorCode::FILE_READ:
-                out << "[Config Error - File Read] ";
+                out << "File Read] ";
                 break;
             case ErrorCode::PARSE:
-                out << "[Config Error - Parse Error] ";
+                out << "Parse Error] ";
                 break;
             case ErrorCode::INVALID_COMMAND_LINE:
-                out << "[Config Error - Invalid Command Line] ";
+                out << "Invalid Command Line] ";
                 break;
             case ErrorCode::TYPE_MISMATCH:
-                out << "[Config Error - Type Mismatch] ";
+                out << "Type Mismatch] ";
                 break;
             case ErrorCode::MISSING_REQUIRED:
-                out << "[Config Error - Missing Required Key] ";
+                out << "Missing Required Key] ";
                 break;
             case ErrorCode::INVALID_VALUE:
-                out << "[Config Error - Invalid Value] ";
+                out << "Invalid Value] ";
                 break;
             case ErrorCode::UNKNOWN_KEY:
-                out << "[Config Error - Unknown Key] ";
+                out << "Unknown Key] ";
                 break;
             case ErrorCode::DUPLICATE_KEY:
-                out << "[Config Error - Duplicate Key] ";
+                out << "Duplicate Key] ";
                 break;
             case ErrorCode::RELOAD_FAILED:
-                out << "[Config Error - Reload Failed] ";
+                out << "Reload Failed] ";
                 break;
         }
 
-        // Location information
-        if (!d.source.empty())
-            out << d.source << ':' << d.line << ':' << d.column << ": ";
+        // Location information; line and column only for sources that have them
+        if (!d.source.empty()) {
+            out << d.source;
+            if (d.line)
+                out << ':' << d.line << ':' << d.column;
+            out << ": ";
+        }
 
         // Key information
         if (!d.key.empty())

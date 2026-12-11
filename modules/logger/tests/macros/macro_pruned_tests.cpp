@@ -1,6 +1,6 @@
-#include <logger/logger.h>
-#include <logger/macros.h>
-#include <logger/log.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/macros.h>
+#include <novainfra/logger/log.h>
 #include <gtest/gtest.h>
 
 #include <memory>

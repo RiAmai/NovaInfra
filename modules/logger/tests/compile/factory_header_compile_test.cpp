@@ -1,5 +1,5 @@
-#include <logger/factories/synchronous_factory.h>
-#include <logger/sinks/console_sink.h>
+#include <novainfra/logger/factories/synchronous_factory.h>
+#include <novainfra/logger/sinks/console_sink.h>
 
 int main()
 {

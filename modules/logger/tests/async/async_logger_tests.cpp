@@ -1,9 +1,10 @@
-#include <core/mpmc_blocking_queue.h>
-#include <logger/async/async_log_thread_pool.h>
-#include <logger/async/async_logger.h>
-#include <logger/log.h>
-#include <logger/sinks/base_sink.h>
-#include <logger/sinks/sink.h>
+#include <novainfra/core/mpmc_blocking_queue.h>
+#include <novainfra/logger/async/async_log_thread_pool.h>
+#include <novainfra/logger/async/async_logger.h>
+#include <novainfra/logger/log.h>
+#include <novainfra/logger/sinks/base_sink.h>
+#include <novainfra/logger/sinks/callback_sink.h>
+#include <novainfra/logger/sinks/sink.h>
 
 #include <gtest/gtest.h>
 
@@ -338,7 +339,7 @@ TEST(AsyncLogMsg, MoveOperationsRebindOwnedDynamicFields)
     const auto expectedFunction = function;
     novainfra::log::LogMsg logMessage{
         novainfra::SystemTimePoint{},
-        novainfra::log::Level::INFO,
+        novainfra::log::Level::Info,
         7,
         novainfra::log::SourceLocation{file, 73, function},
         "logger",
@@ -367,7 +368,7 @@ TEST(AsyncLogMsg, MoveOperationsPreserveStaticSourceMarker)
 {
     constexpr auto source = novainfra::log::SourceLocation::fromStatic("static.cpp", 17, "staticFunction");
     novainfra::log::LogMsg logMessage{
-        novainfra::SystemTimePoint{}, novainfra::log::Level::INFO, 7, source, "logger", "message"};
+        novainfra::SystemTimePoint{}, novainfra::log::Level::Info, 7, source, "logger", "message"};
     novainfra::log::detail::AsyncLogMsg first(std::shared_ptr<novainfra::log::async::AsyncLogger>{},
                                                novainfra::log::detail::AsyncMsgType::LOG,
                                                std::move(logMessage));
@@ -464,7 +465,7 @@ TEST(AsyncLogger, OwnsDynamicSourceLocationAcrossThreads)
     {
         std::string file = "dynamic/source.cpp";
         std::string function = "dynamicFunction";
-        logger->log(novainfra::log::SourceLocation{file, 73, function}, novainfra::log::Level::INFO,
+        logger->log(novainfra::log::SourceLocation{file, 73, function}, novainfra::log::Level::Info,
                     "owned source");
         file.assign(2048, 'x');
         function.assign(2048, 'y');
@@ -672,10 +673,10 @@ TEST(AsyncLogger, BacktraceOwnsOriginallyStaticSourceUntilAsyncDispatch)
     logger->info("hold");
     const bool blocked = sink->waitUntilBlocked();
     EXPECT_TRUE(blocked);
-    logger->setLevel(novainfra::log::Level::WARN);
+    logger->setLevel(novainfra::log::Level::Warn);
     logger->enableBacktrace(1);
     logger->log(novainfra::log::SourceLocation::fromStatic("backtrace_file.cpp", 17, "backtrace_function"),
-                novainfra::log::Level::DEBUG, "hidden");
+                novainfra::log::Level::Debug, "hidden");
     logger->dumpBacktrace();
     sink->release();
     worker.reset();
@@ -690,6 +691,141 @@ TEST(AsyncLogger, BacktraceOwnsOriginallyStaticSourceUntilAsyncDispatch)
         }
     }
     EXPECT_TRUE(found);
+}
+
+
+class FormattingRecordingSink NOVAINFRA_FINAL : public novainfra::log::sinks::BaseSink<std::mutex>
+{
+public:
+    std::vector<std::string> lines() const
+    {
+        std::lock_guard<std::mutex> lock(linesMutex_);
+        return lines_;
+    }
+
+private:
+    void _log(const novainfra::log::LogMsg &msg) NOVAINFRA_OVERRIDE
+    {
+        const auto &formatted = formatMessage(msg);
+        std::lock_guard<std::mutex> lock(linesMutex_);
+        lines_.push_back(formatted);
+    }
+    void _flush() NOVAINFRA_OVERRIDE {}
+
+    mutable std::mutex linesMutex_;
+    std::vector<std::string> lines_;
+};
+
+TEST(AsyncLogger, SetFormatterIsOrderedWithQueuedMessagesAndDoesNotBlock)
+{
+    auto sink = std::make_shared<FormattingRecordingSink>();
+    sink->setPattern("old:%v");
+    auto gateSink = std::make_shared<BlockingRecordingSink>();
+    auto worker = std::make_shared<novainfra::log::async::AsyncLogThreadPool>(64, 1);
+    auto logger = std::make_shared<novainfra::log::async::AsyncLogger>(
+        "async", novainfra::log::sinks::SinkInitList{gateSink, sink}, worker);
+
+    logger->info("first");
+    ASSERT_TRUE(gateSink->waitUntilBlocked());
+    logger->info("second");
+
+    // The worker is busy inside a sink; reconfiguring must neither block nor
+    // race with it, and must not affect messages logged before the call.
+    auto configured = std::async(std::launch::async, [&] { logger->setPattern("new:%v"); });
+    EXPECT_EQ(configured.wait_for(2s), std::future_status::ready);
+    logger->info("third");
+
+    gateSink->release();
+    worker.reset();
+    EXPECT_EQ(sink->lines(), (std::vector<std::string>{"old:first\n", "old:second\n", "new:third\n"}));
+}
+
+TEST(AsyncLogger, ConfigureSinksRunsOnTheWorkerInOrder)
+{
+    auto sink = std::make_shared<FormattingRecordingSink>();
+    sink->setPattern("%v");
+    auto worker = std::make_shared<novainfra::log::async::AsyncLogThreadPool>(64, 1);
+    auto logger = std::make_shared<novainfra::log::async::AsyncLogger>("async", sink, worker);
+    std::thread::id updateThread;
+
+    logger->info("before");
+    logger->configureSinks([&](const std::vector<novainfra::log::sinks::SinkPtr> &sinks) {
+        updateThread = std::this_thread::get_id();
+        for (const auto &each : sinks) {
+            each->setLevel(novainfra::log::Level::Error);
+        }
+    });
+    logger->info("filtered");
+    logger->error("kept");
+    worker.reset();
+
+    EXPECT_NE(updateThread, std::this_thread::get_id());
+    EXPECT_EQ(sink->lines(), (std::vector<std::string>{"before\n", "kept\n"}));
+}
+
+TEST(AsyncLogger, LoggingFromTheWorkerNeverBlocksOnAFullQueue)
+{
+    // The sink logs into its own async logger while the queue is full. A
+    // blocking enqueue would wait for this very worker and hang forever.
+    auto worker = std::make_shared<novainfra::log::async::AsyncLogThreadPool>(2, 1);
+    std::weak_ptr<novainfra::log::async::AsyncLogger> weakLogger;
+    std::atomic<int> nested{0};
+    auto sink = std::make_shared<novainfra::log::sinks::CallbackSinkMt>([&](const novainfra::log::LogMsg &msg) {
+        if (msg.message == "outer") {
+            if (auto self = weakLogger.lock()) {
+                for (int i = 0; i < 8; ++i) {
+                    self->info("nested");
+                    ++nested;
+                }
+            }
+        }
+    });
+    auto logger = std::make_shared<novainfra::log::async::AsyncLogger>("async", sink, worker);
+    weakLogger = logger;
+
+    auto done = std::async(std::launch::async, [&] {
+        logger->info("outer");
+        logger->flush();
+        worker.reset();
+    });
+    ASSERT_EQ(done.wait_for(5s), std::future_status::ready);
+    EXPECT_EQ(nested.load(), 8);
+}
+
+TEST(AsyncLogger, WorkerThreadDropsAreCounted)
+{
+    auto worker = std::make_shared<novainfra::log::async::AsyncLogThreadPool>(1, 1);
+    std::weak_ptr<novainfra::log::async::AsyncLogger> weakLogger;
+    std::promise<void> nestedDone;
+    auto sink = std::make_shared<novainfra::log::sinks::CallbackSinkMt>([&](const novainfra::log::LogMsg &msg) {
+        if (msg.message == "outer") {
+            if (auto self = weakLogger.lock()) {
+                for (int i = 0; i < 4; ++i) {
+                    self->info("nested");
+                }
+            }
+            nestedDone.set_value();
+        }
+    });
+    auto logger = std::make_shared<novainfra::log::async::AsyncLogger>("async", sink, worker);
+    weakLogger = logger;
+    logger->info("outer");
+    ASSERT_EQ(nestedDone.get_future().wait_for(5s), std::future_status::ready);
+    // Queue capacity 1: one nested message fits, the other three are dropped.
+    EXPECT_EQ(worker->discardCounter(), 3U);
+}
+
+TEST(AsyncLogThreadPool, InitializingTwiceFailsInsteadOfOrphaningLoggers)
+{
+    novainfra::log::shutdown();
+    novainfra::log::async::initAsyncLogThreadPool(16, 1);
+    const auto first = novainfra::log::async::asyncLogThreadPool();
+    EXPECT_THROW(novainfra::log::async::initAsyncLogThreadPool(16, 1), std::logic_error);
+    EXPECT_EQ(novainfra::log::async::asyncLogThreadPool(), first);
+    novainfra::log::shutdown();
+    // After shutdown a fresh pool may be initialised.
+    EXPECT_NO_THROW(novainfra::log::async::initAsyncLogThreadPool(16, 1));
+    novainfra::log::shutdown();
 }
 
 }  // namespace

@@ -1,11 +1,55 @@
-#include <logger/logger.h>
+#include <novainfra/logger/logger.h>
 
-#include <core/os_utils.h>
+#include "detail/default_level_gate.h"
+
+#include <novainfra/core/os_utils.h>
 #include <mutex>
 #include <stdexcept>
 
 NOVAINFRA_NAMESPACE_BEGIN
 namespace log {
+
+namespace detail {
+
+// Constant-initialised, so it is usable before and after every other static.
+// It starts open (Trace) so the first default-logger call constructs Registry,
+// which then narrows it to the default logger's level.
+LevelType defaultLevelGate{Level::Trace};
+
+namespace {
+std::mutex &gateMutex()
+{
+    // Leaked: the gate must keep working while other statics are destroyed.
+    static auto *mutex = new std::mutex;
+    return *mutex;
+}
+
+// Guarded by gateMutex(). Only compared, never dereferenced outside the lock
+// while the owning Registry keeps the logger alive.
+const Logger *gateLogger = nullptr;
+
+Level gateFor(const Logger &logger) NOVAINFRA_NOEXCEPT
+{
+    return logger.shouldBacktrace() ? Level::Trace : logger.level();
+}
+}  // namespace
+
+void refreshDefaultLevelGate(const Logger &logger) NOVAINFRA_NOEXCEPT
+{
+    std::lock_guard<std::mutex> lock(gateMutex());
+    if (gateLogger == &logger) {
+        defaultLevelGate.store(gateFor(logger), std::memory_order_relaxed);
+    }
+}
+
+void publishDefaultLogger(const Logger *logger) NOVAINFRA_NOEXCEPT
+{
+    std::lock_guard<std::mutex> lock(gateMutex());
+    gateLogger = logger;
+    defaultLevelGate.store(logger ? gateFor(*logger) : Level::Off, std::memory_order_relaxed);
+}
+
+}  // namespace detail
 
 Logger::Logger(const Logger &other)
     : name_(other.name_), level_(other.level_.load(std::memory_order_relaxed)),
@@ -24,6 +68,24 @@ Logger::Logger(Logger &&other) NOVAINFRA_NOEXCEPT
                                                    std::memory_order_acq_rel)),
       tracer_(std::move(other.tracer_))
 {
+}
+
+void Logger::setLevel(Level level)
+{
+    level_.store(level);
+    detail::refreshDefaultLevelGate(*this);
+}
+
+void Logger::enableBacktrace(std::size_t size)
+{
+    tracer_.enable(size);
+    detail::refreshDefaultLevelGate(*this);
+}
+
+void Logger::disableBacktrace()
+{
+    tracer_.disable();
+    detail::refreshDefaultLevelGate(*this);
 }
 
 void Logger::validateSinks() const

@@ -1,5 +1,5 @@
-#include <logger/async/async_log_thread_pool.h>
-#include <logger/async/async_logger.h>
+#include <novainfra/logger/async/async_log_thread_pool.h>
+#include <novainfra/logger/async/async_logger.h>
 
 #include <algorithm>
 #include <cassert>
@@ -129,8 +129,48 @@ void AsyncLogThreadPool::postFlush(std::shared_ptr<AsyncLogger> &&logger)
                  AsyncOverflowPolicy::BLOCK);
 }
 
+bool AsyncLogThreadPool::onWorkerThread() const NOVAINFRA_NOEXCEPT
+{
+    return currentWorkerContext_ != nullptr && currentWorkerContext_->pool == this;
+}
+
+void AsyncLogThreadPool::postControl(std::shared_ptr<AsyncLogger> &&logger, detail::AsyncControl &&work)
+{
+    auto *context = currentWorkerContext_;
+    if (context != nullptr && context->pool == this) {
+        // Queueing (and possibly waiting for room) from a worker could
+        // deadlock; run it right after the message being processed.
+        context->pendingControls.emplace_back(std::move(logger), std::move(work));
+        return;
+    }
+    // Control messages always use BLOCK: dropping one would silently lose configuration.
+    queue_.enqueue(detail::AsyncLogMsg(std::move(logger), std::move(work)));
+}
+
+void AsyncLogThreadPool::runControl(AsyncLogger &logger, const detail::AsyncControl &work) NOVAINFRA_NOEXCEPT
+{
+    NOVAINFRA_TRY
+    {
+        work(logger);
+    }
+    NOVAINFRA_CATCH_STD_BODY({ logger.errHandler(std::string("async sink update failed: ") + ex.what()); })
+    NOVAINFRA_CATCH_ALL_BODY({ logger.errHandler("async sink update failed with an unknown exception"); })
+}
+
 void AsyncLogThreadPool::postAsyncMsg(detail::AsyncLogMsg &&newMsg, AsyncOverflowPolicy policy)
 {
+    if (onWorkerThread()) {
+        // A worker logging into its own full queue would wait for itself.
+        // Drop the message instead and count it.
+        if (policy == AsyncOverflowPolicy::OVER_RUN_OLDEST &&
+            queue_.enqueueNoWait(std::move(newMsg), [](const detail::AsyncLogMsg &oldest) {
+                return oldest.msgType == detail::AsyncMsgType::LOG;
+            })) {
+            return;
+        }
+        queue_.enqueueIfHaveRoom(std::move(newMsg));
+        return;
+    }
     switch (policy) {
         case AsyncOverflowPolicy::BLOCK:
             queue_.enqueue(std::move(newMsg));
@@ -203,6 +243,15 @@ bool AsyncLogThreadPool::processNextMsg(WorkerContext &context)
             return true;
         }
 
+        case detail::AsyncMsgType::CONTROL: {
+            if (!incomingAsyncMsg.loggerPtr || !incomingAsyncMsg.control()) {
+                reportWorkerFailure("async control message has no logger");
+                return true;
+            }
+            runControl(*incomingAsyncMsg.loggerPtr, *incomingAsyncMsg.control());
+            return true;
+        }
+
         case detail::AsyncMsgType::TERMINATE:
             return false;
 
@@ -214,6 +263,15 @@ bool AsyncLogThreadPool::processNextMsg(WorkerContext &context)
 
 void AsyncLogThreadPool::flushPendingLoggers(WorkerContext &context) NOVAINFRA_NOEXCEPT
 {
+    // Controls run before flushes: a flush requested after a formatter change
+    // should observe it. A control may queue further controls; run them too.
+    while (!context.pendingControls.empty()) {
+        auto controls = std::move(context.pendingControls);
+        context.pendingControls.clear();
+        for (const auto &entry : controls) {
+            runControl(*entry.first, entry.second);
+        }
+    }
     if (context.pendingFlushLoggers.empty() || context.isFlushing) {
         return;
     }
@@ -300,6 +358,7 @@ void AsyncLogThreadPool::invokeCallback(const Callback &callback, const char *ph
     if (!callback) {
         return;
     }
+    NOVAINFRA_UNUSED(phase);  // only referenced by the handler, which -fno-exceptions removes
     NOVAINFRA_TRY
     {
         callback();

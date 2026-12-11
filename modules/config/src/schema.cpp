@@ -1,4 +1,4 @@
-#include <config/schema.h>
+#include <novainfra/config/schema.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -15,6 +15,12 @@ namespace config {
 void Schema::add(std::string path, Value::Type type, std::optional<Value> defaultValue, bool required,
                  FieldConstraints constraints, bool secret, Validator validator)
 {
+    // The first declaration stays in effect; later ones only produce a diagnostic.
+    if (std::any_of(fields_.begin(), fields_.end(), [&](const Field &field) { return field.path == path; })) {
+        if (std::find(duplicates_.begin(), duplicates_.end(), path) == duplicates_.end())
+            duplicates_.push_back(std::move(path));
+        return;
+    }
     fields_.push_back(Field{std::move(path), type, std::move(defaultValue), required, std::move(constraints),
                             secret, std::move(validator)});
 }
@@ -181,6 +187,9 @@ int compareInteger(Integer value, double bound)
 Result<void> Schema::validate(Value &root) const
 {
     Error error;
+    for (const auto &path : duplicates_)
+        error.diagnostics.push_back({Severity::ERROR, ErrorCode::DUPLICATE_KEY, path, "schema", 0, 0,
+                                     "configuration key is declared more than once"});
     for (const auto &field : fields_) {
         auto *value = root.find(field.path);
         if (!value && field.defaultValue) {

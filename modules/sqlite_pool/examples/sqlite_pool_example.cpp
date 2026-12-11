@@ -1,6 +1,6 @@
-#include <sqlite_pool/connection_pool.h>
-#include <sqlite_pool/sqlite_error.h>
-#include <core/macros.h>
+#include <novainfra/sqlite_pool/connection_pool.h>
+#include <novainfra/sqlite_pool/sqlite_error.h>
+#include <novainfra/core/macros.h>
 
 #include <filesystem>
 #include <iostream>

@@ -1,7 +1,7 @@
-#include <logger/logger.h>
-#include <logger/macros.h>
-#include <logger/sinks/basic_file_sink.h>
-#include <logger/sinks/console_sink.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/macros.h>
+#include <novainfra/logger/sinks/basic_file_sink.h>
+#include <novainfra/logger/sinks/console_sink.h>
 
 #include <cstdio>
 #include <memory>
@@ -38,8 +38,8 @@ int main(int argc, char **argv)
         "BacktraceExample", novainfra::log::sinks::SinkInitList{consoleSink, fileSink});
 
     logger->enableBacktrace(16);
-    logger->setLevel(novainfra::log::Level::WARN);
-    logger->setFlushLevel(novainfra::log::Level::ERROR);
+    logger->setLevel(novainfra::log::Level::Warn);
+    logger->setFlushLevel(novainfra::log::Level::Error);
 
     logger->debug("Buffered context: request id {}", 42);
     logger->info("Buffered context: preparing failure demonstration");

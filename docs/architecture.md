@@ -1,55 +1,59 @@
-# NovaInfra 总体架构
+# NovaInfra Architecture
 
-NovaInfra 是一组面向 Linux 应用的 C++17 基础设施模块。模块通过 CMake 独立构建、安装和测试，公共依赖通过 `NovaInfra::...` 目标表达。应用可以只选择需要的模块，也可以把多个模块组合成完整的运行时基础设施。
+**English** | [简体中文](architecture.zh-CN.md)
 
-## 设计原则
+NovaInfra is a set of C++17 infrastructure modules for Linux applications. Each module is built, installed and tested on its own through CMake, and public dependencies are expressed as `NovaInfra::...` targets. Applications can use only the modules they need, or combine several of them in one process.
 
-- 模块职责单一，模块之间通过公共 API 和依赖注入协作。
-- 资源使用 RAII 管理，连接、订阅、任务和状态机运行时都有明确生命周期。
-- 并发组件使用有界队列、显式阻塞策略和可观测状态，避免无限制地积压工作。
-- 线程归属清晰：需要线程的组件自己管理线程，不需要线程的组件使用调用方提供的 executor。
-- `Core` 提供公共基础设施，业务应用决定事件、状态和持久化如何组合。
+## Design principles
 
-## 模块分层
+- Each module has a single responsibility. Modules work together through public APIs and dependency injection.
+- Resources are managed with RAII. Connections, subscriptions, tasks and state machine runtimes all have explicit lifecycles.
+- Concurrent components use bounded queues, explicit blocking policies and observable state, so work cannot pile up without limit.
+- Thread ownership is clear: a component that needs threads manages them itself, and a component that does not uses an executor supplied by the caller.
+- `Core` provides the shared foundation; the application decides how events, state and persistence fit together.
 
-### 基础层
+## Module layers
 
-`Core` 是 header-only 基础层，提供类型别名、宏、命名空间、断言、队列和平台辅助工具。其他已实现模块都依赖 `NovaInfra::Core`，但 Core 不依赖上层模块。
+### Foundation
 
-### 基础设施层
+`Core` is the header-only foundation layer: type aliases, macros, namespaces, assertions, queues and platform helpers. Every other module depends on `NovaInfra::Core`, and Core depends on no higher-level module.
 
-- **Logger**：同步和异步日志、格式化、日志级别、文件/控制台 sink、注册表和 backtrace。异步模式管理自己的日志处理线程。
-- **ThreadPool**：固定数量 worker、有界任务队列、阻塞和非阻塞提交、`future` 结果以及 drain 式关闭。
-- **SqlitePool**：一个独占写连接和多个只读连接，提供预编译语句、事务、WAL 维护、连接健康检查以及可选 SQLCipher 接入。
+### Infrastructure
 
-### 集成层
+- **Logger**: synchronous and asynchronous logging, formatting, log levels, file and console sinks, a registry, and backtrace. Asynchronous mode manages its own logging thread.
+- **ThreadPool**: a fixed number of workers, a bounded task queue, blocking and non-blocking submission, `future` results, and drain-style shutdown.
+- **SqlitePool**: one exclusive write connection and several read-only connections, with prepared statements, transactions, WAL maintenance, connection health checks and optional SQLCipher support.
 
-- **EventBus**：进程内类型安全事件总线。同步发布在调用线程执行，异步发布把任务提交到外部 executor；EventBus 本身不创建 worker。
-- **StateMachine**：基于 vendored Boost.SML 的编译期状态图，支持 guard、action、层级状态和正交状态。`StateMachineRuntime` 提供有界 FIFO 事件队列，但线程由外部 executor 提供。
+### Integration
+
+- **EventBus**: an in-process, type-safe event bus. Synchronous publishing runs on the calling thread; asynchronous publishing submits tasks to an external executor. EventBus creates no workers itself.
+- **StateMachine**: compile-time state charts based on the vendored Boost.SML, with guards, actions, hierarchical states and orthogonal regions. `StateMachineRuntime` provides a bounded FIFO event queue, while threads come from an external executor.
 
 ### Config
 
-`Config` 提供 TOML 文件、环境变量和命令行来源的分层加载。Schema 负责默认值、必填字段、
-类型约束和校验；成功加载后发布不可变快照，读取线程不需要持有配置锁。可选文件轮询监听器
-会在解析和校验成功后原子替换快照，失败时保留旧快照并报告诊断。Config 不依赖 Logger、
-ThreadPool 或 EventBus。
+`Config` loads layered configuration from TOML files, environment variables and the command
+line. The schema defines defaults, required fields, type constraints and validation. A successful
+load publishes an immutable snapshot, so reader threads need no configuration lock. The optional
+polling file watcher replaces the snapshot atomically after parsing and validation succeed; on
+failure it keeps the old snapshot and reports diagnostics. Config does not depend on Logger,
+ThreadPool or EventBus.
 
-## 模块文档
+## Module documentation
 
-- [Core 基础模块架构](core.md)
-- [Logger 使用与架构](logger.md)
-- [Config 使用与架构](config.md)
-- [ThreadPool 使用与架构](thread_pool.md)
-- [SqlitePool 使用与架构](sqlite_pool.md)
-- [EventBus 使用与架构](event_bus.md)
-- [StateMachine 使用与架构](state_machine.md)
+- [Core module architecture](core.md)
+- [Logger usage and architecture](logger.md)
+- [Config usage and architecture](config.md)
+- [ThreadPool usage and architecture](thread_pool.md)
+- [SqlitePool usage and architecture](sqlite_pool.md)
+- [EventBus usage and architecture](event_bus.md)
+- [StateMachine usage and architecture](state_machine.md)
 
-## 依赖关系
+## Dependencies
 
 ```mermaid
 graph TD
-    App[应用程序]
-    Core[Core 基础设施]
+    App[Application]
+    Core[Core]
     Logger[Logger]
     Pool[ThreadPool]
     Bus[EventBus]
@@ -67,18 +71,18 @@ graph TD
     App --> Bus
     App --> SM
     App --> DB
-    App -.可选.-> Config
-    Bus -.注入 executor.-> Pool
-    SM -.注入 executor.-> Pool
+    App -.optional.-> Config
+    Bus -.inject executor.-> Pool
+    SM -.inject executor.-> Pool
 ```
 
-模块之间没有隐式的全局调度依赖。EventBus 和 StateMachineRuntime 可以接入 `NovaInfra::ThreadPool`，也可以接入应用已有的 executor；SqlitePool 的数据库连接和 Logger 的日志线程分别由各自模块管理。
+Modules share no hidden global scheduler. EventBus and StateMachineRuntime can run on `NovaInfra::ThreadPool` or on an executor the application already has. SqlitePool manages its own database connections and Logger its own logging thread.
 
-## 典型运行时数据流
+## Typical runtime data flow
 
 ```mermaid
 flowchart LR
-    Input[外部输入]
+    Input[External input]
     Bus[EventBus]
     Pool[ThreadPool]
     Machine[StateMachine]
@@ -95,26 +99,33 @@ flowchart LR
     DB --> Log
 ```
 
-应用通常把输入转换为 typed event，由 EventBus 负责发布；异步工作交给 ThreadPool；状态变化由 StateMachine 处理；需要持久化时使用 SqlitePool；各阶段通过 Logger 记录。这个数据流只是推荐组合方式，模块也可以单独使用。
+A typical application turns input into typed events and publishes them on the EventBus. Asynchronous work runs on the ThreadPool, the StateMachine handles state changes, data that must persist goes to SqlitePool, and every stage logs through Logger. This is only a suggested combination; each module also works on its own.
 
-## 构建、安装和测试
+## Build, install and test
 
-顶层 CMake 通过以下开关控制模块：
+The top-level CMake project enables modules with these options:
 
-- `MODULES_LOGGER_ENABLE`
-- `MODULES_EVENT_BUS_ENABLE`
-- `MODULES_CONFIG_ENABLE`
-- `MODULES_THREAD_POOL_ENABLE`
-- `MODULES_SQLITE_POOL_ENABLE`
-- `MODULES_STATE_MACHINE_ENABLE`
+- `NOVAINFRA_ENABLE_LOGGER`
+- `NOVAINFRA_ENABLE_EVENT_BUS`
+- `NOVAINFRA_ENABLE_CONFIG`
+- `NOVAINFRA_ENABLE_THREAD_POOL`
+- `NOVAINFRA_ENABLE_SQLITE_POOL`
+- `NOVAINFRA_ENABLE_STATE_MACHINE`
 
-每个已实现模块导出一个对应的 CMake target，例如 `NovaInfra::Logger`、`NovaInfra::ThreadPool`、`NovaInfra::EventBus`、`NovaInfra::StateMachine` 和 `NovaInfra::SqlitePool`。模块示例默认构建，单元测试在顶层测试构建中加入，benchmark 默认关闭或按模块单独开启。
+Each module exports one CMake target, for example `NovaInfra::Logger`, `NovaInfra::ThreadPool`, `NovaInfra::EventBus`, `NovaInfra::StateMachine` and `NovaInfra::SqlitePool`. As the top-level project, NovaInfra builds examples and tests by default; as a subproject (`add_subdirectory` / `FetchContent`) it builds only the libraries. Benchmarks are off by default and can be enabled all at once with `NOVAINFRA_BUILD_BENCHMARKS` or per module.
 
-安装后，应用通过 `find_package(NovaInfra)` 获取导出的目标：
+After installation, applications get the exported targets through `find_package(NovaInfra)` and can request only the modules they need with `COMPONENTS`:
 
 ```cmake
-find_package(NovaInfra CONFIG REQUIRED)
-target_link_libraries(my_app PRIVATE NovaInfra::Core NovaInfra::ThreadPool NovaInfra::SqlitePool)
+find_package(NovaInfra 0.2 CONFIG REQUIRED COMPONENTS ThreadPool SqlitePool)
+target_link_libraries(my_app PRIVATE NovaInfra::ThreadPool NovaInfra::SqlitePool)
 ```
 
-模块的源码、公共头文件、示例和测试放在各自的 `modules/<name>` 目录中，避免跨模块共享实现细节。
+### Versioning and ABI
+
+- Versions follow SemVer. Before 1.0, every 0.x minor release may break the API/ABI: `find_package(NovaInfra 0.2)` accepts only 0.2.x, and the shared library SONAME is `libnovainfra_<module>.so.0.2`.
+- All symbols live in an inline ABI namespace (for example `novainfra::v0_2`). Build options that change public header code (`NOVAINFRA_NO_EXCEPTIONS`, `NOVAINFRA_NO_TLS`, `NOVAINFRA_NO_THREAD_ID` and others) are recorded in the generated `<novainfra/core/build_config.h>` and appended to the ABI tag (for example `novainfra::v0_2_notid`; `NOVAINFRA_PREVENT_CHILD_FD` is on by default, and turning it off appends `_inheritfd`). Mixing differently configured builds fails at link time. Source code still writes `novainfra::log::Logger`.
+- Shared libraries hide symbols by default and export only the public API marked with `NOVAINFRA_<MODULE>_API`; symbols from dependencies such as fmt and toml++ are not exported.
+- Flags such as sanitizers and `-Werror` apply only to NovaInfra's own build and are not passed to consumers through the exported targets.
+
+Each module keeps its sources, public headers, examples and tests in its own `modules/<name>` directory, so modules do not share implementation details.

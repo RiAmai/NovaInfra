@@ -1,17 +1,4 @@
-include(FetchContent)
-
-set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
-set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(
-    googletest
-    URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.zip
-    URL_HASH SHA256=f179ec217f9b3b3f3c6e8b02d3e7eda997b49e4ce26d6b235c9053bec9c0bf9f
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-)
-FetchContent_MakeAvailable(googletest)
-
 find_package(Threads REQUIRED)
-include(GoogleTest)
 
 add_executable(novainfra_logger_tests
     async/async_logger_tests.cpp
@@ -55,6 +42,22 @@ add_test(NAME LoggerAsyncFactory.HeaderIsSelfContained COMMAND novainfra_logger_
 add_executable(novainfra_logger_sink_factory_compile_test compile/sink_factory_compile_test.cpp)
 target_link_libraries(novainfra_logger_sink_factory_compile_test PRIVATE NovaInfra::Logger)
 add_test(NAME LoggerSinkFactories.RequiredArgumentsCompile COMMAND novainfra_logger_sink_factory_compile_test)
+
+add_executable(novainfra_logger_level_macro_compile_test compile/level_macro_collision_compile_test.cpp)
+target_link_libraries(novainfra_logger_level_macro_compile_test PRIVATE NovaInfra::Logger)
+add_test(NAME LoggerLevel.CoexistsWithDebugAndErrorMacros COMMAND novainfra_logger_level_macro_compile_test)
+
+add_executable(novainfra_logger_late_static_test core/late_static_logging_test.cpp)
+target_link_libraries(novainfra_logger_late_static_test PRIVATE NovaInfra::Logger)
+add_test(NAME LoggerRegistry.LoggingAfterRegistryDestructionIsSafe COMMAND novainfra_logger_late_static_test)
+set_tests_properties(LoggerRegistry.LoggingAfterRegistryDestructionIsSafe PROPERTIES
+    PASS_REGULAR_EXPRESSION "late logging survived")
+
+if(UNIX AND EXISTS "/proc/self/fd")
+    add_executable(novainfra_logger_cloexec_test sinks/cloexec_test.cpp)
+    target_link_libraries(novainfra_logger_cloexec_test PRIVATE NovaInfra::Logger)
+    add_test(NAME LoggerFileSink.ChildProcessDoesNotInheritLogFd COMMAND novainfra_logger_cloexec_test)
+endif()
 
 add_executable(novainfra_logger_macro_tests
     macros/macro_tests.cpp

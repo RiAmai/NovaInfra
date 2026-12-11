@@ -1,58 +1,44 @@
-option(NOVAINFRA_SQLITE_POOL_BUILD_EXAMPLES "Build sqlite_pool examples" ON)
-option(NOVAINFRA_SQLITE_POOL_BUILD_BENCHMARKS "Build sqlite_pool microbenchmarks" OFF)
+novainfra_enable_warnings()
 
-set(SQLITE_BACKEND "plain" CACHE STRING
-    "SQLite backend: plain | sqlcipher | auto")
-set_property(CACHE SQLITE_BACKEND PROPERTY STRINGS plain sqlcipher auto)
+option(NOVAINFRA_SQLITE_POOL_BUILD_EXAMPLES "Build sqlite_pool examples" ${NOVAINFRA_BUILD_EXAMPLES})
+option(NOVAINFRA_SQLITE_POOL_BUILD_BENCHMARKS "Build sqlite_pool microbenchmarks" ${NOVAINFRA_BUILD_BENCHMARKS})
 
-if(NOT APPLE)
-    set(_default_crypto "openssl")
-else()
-    set(_default_crypto "commoncrypto")
+set(NOVAINFRA_SQLITE_BACKEND "plain" CACHE STRING "SQLite backend: plain | sqlcipher | auto")
+set_property(CACHE NOVAINFRA_SQLITE_BACKEND PROPERTY STRINGS plain sqlcipher auto)
+
+set(NOVAINFRA_SQLCIPHER_CRYPTO "openssl" CACHE STRING
+    "Crypto backend for the bundled SQLCipher amalgamation: openssl | libtomcrypt")
+set_property(CACHE NOVAINFRA_SQLCIPHER_CRYPTO PROPERTY STRINGS openssl libtomcrypt)
+
+option(NOVAINFRA_SQLITE_REQUIRE_ENCRYPTION
+    "Fail the configure step unless the resolved SQLite backend is SQLCipher" OFF)
+
+if(NOT NOVAINFRA_SQLITE_BACKEND MATCHES "^(plain|sqlcipher|auto)$")
+    message(FATAL_ERROR "Unknown NOVAINFRA_SQLITE_BACKEND: ${NOVAINFRA_SQLITE_BACKEND}")
 endif()
 
-set(SQLCIPHER_CRYPTO "${_default_crypto}" CACHE STRING
-    "Crypto backend for bundled SQLiteCipher: openssl | commoncrypto | libtomcrypt")
-set_property(CACHE SQLCIPHER_CRYPTO PROPERTY STRINGS openssl commoncrypto libtomcrypt)
+# Bundled headers are installed under novainfra/third_party/sqlite so they can
+# never shadow a system <sqlite3.h>.
+set(NOVAINFRA_SQLITE_BUNDLED_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}/novainfra/third_party/sqlite")
 
-# Platform-specific compiler options
-if(MSVC)
-    add_compile_options(/W4 /WX /EHsc /MP /utf-8 /wd4100)
-    add_compile_options(
-        $<$<CONFIG:Release>:/O2 /GL>
-        $<$<CONFIG:Debug>:/Od /Zi /RTC1>
-    )
-    add_link_options($<$<CONFIG:Release>:/LTCG>)
-else()
-    add_compile_options(-Wall -Wextra -Wpedantic -Wno-unused-parameter)
-    add_compile_options(
-        $<$<CONFIG:Release>:-O3>
-        $<$<CONFIG:Debug>:-g>
-    )
-endif()
-
-# Helper: compile the bundled amalgamation
-# Works for both plain sqlite3.c and sqlcipher's sqlite3.c
-# extra_defs: list of compile definitions to add (e.g. SQLITE_HAS_CODEC)
-# extra_libs: list of libraries to link (e.g. OpenSSL::Crypto).
+# Compile the bundled amalgamation (plain sqlite3.c or SQLCipher's sqlite3.c).
 function(add_sqlite_amalgamation target_name extra_defs extra_libs)
     set(_src "${CMAKE_CURRENT_SOURCE_DIR}/sqlite3.c")
     set(_hdr "${CMAKE_CURRENT_SOURCE_DIR}/sqlite3.h")
 
     if(NOT EXISTS "${_src}" OR NOT EXISTS "${_hdr}")
         message(FATAL_ERROR
-            "Bundled amalgamation not found (sqlite3.h / sqlite3.c).\n"
+            "Bundled amalgamation not found (modules/sqlite_pool/sqlite3.h / sqlite3.c).\n"
             "For plain SQLite: https://www.sqlite.org/download.html\n"
-            "For SQLiteCipher: https://github.com/sqlcipher/sqlcipher")
+            "For SQLCipher: https://github.com/sqlcipher/sqlcipher")
     endif()
 
     enable_language(C)
     add_library(${target_name} STATIC "${_src}")
+    set_target_properties(${target_name} PROPERTIES POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
     target_include_directories(${target_name} PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
-        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-    install(TARGETS ${target_name} EXPORT NovaInfraTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
-    install(FILES "${_hdr}" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+        $<INSTALL_INTERFACE:${NOVAINFRA_SQLITE_BUNDLED_INCLUDEDIR}>)
     target_compile_definitions(${target_name} PUBLIC
         SQLITE_THREADSAFE=2
         SQLITE_DEFAULT_WAL_SYNCHRONOUS=1
@@ -61,200 +47,148 @@ function(add_sqlite_amalgamation target_name extra_defs extra_libs)
         SQLITE_ENABLE_RTREE
         SQLITE_USE_URI=1
         ${extra_defs})
+    target_compile_options(${target_name} PRIVATE -w)
 
     if(extra_libs)
         target_link_libraries(${target_name} PUBLIC ${extra_libs})
     endif()
 
-    if(MSVC)
-        target_compile_options(${target_name} PRIVATE /W0)
-    else()
-        target_compile_options(${target_name} PRIVATE -w)
+    if(NOVAINFRA_INSTALL)
+        install(TARGETS ${target_name} EXPORT NovaInfraTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(FILES "${_hdr}" DESTINATION "${NOVAINFRA_SQLITE_BUNDLED_INCLUDEDIR}")
     endif()
 endfunction()
 
-# Helper: resolve crypto library for bundled SQLiteCipher
 function(resolve_sqlcipher_crypto out_def out_lib)
-    if(SQLCIPHER_CRYPTO STREQUAL "openssl")
+    if(NOVAINFRA_SQLCIPHER_CRYPTO STREQUAL "openssl")
         find_package(OpenSSL REQUIRED COMPONENTS Crypto)
         set(${out_def} "SQLCIPHER_CRYPTO_OPENSSL" PARENT_SCOPE)
         set(${out_lib} "OpenSSL::Crypto" PARENT_SCOPE)
-    elseif(SQLCIPHER_CRYPTO STREQUAL "commoncrypto")
-        # CommonCrypto ships with macOS; no extra package is needed.
-        set(${out_def} "SQLCIPHER_CRYPTO_CC" PARENT_SCOPE)
-        set(${out_lib} "" PARENT_SCOPE)
-    elseif(SQLCIPHER_CRYPTO STREQUAL "libtomcrypt")
+    elseif(NOVAINFRA_SQLCIPHER_CRYPTO STREQUAL "libtomcrypt")
         find_library(LIBTOMCRYPT_LIB tomcrypt REQUIRED)
         set(${out_def} "SQLCIPHER_CRYPTO_LIBTOMCRYPT" PARENT_SCOPE)
         set(${out_lib} "${LIBTOMCRYPT_LIB}" PARENT_SCOPE)
     else()
-        message(FATAL_ERROR "Unknown SQLCIPHER_CRYPTO value: ${SQLCIPHER_CRYPTO}")
+        message(FATAL_ERROR "Unknown NOVAINFRA_SQLCIPHER_CRYPTO: ${NOVAINFRA_SQLCIPHER_CRYPTO}")
     endif()
 endfunction()
 
-# Resolve the actual SQLite target :
+# Resolve the SQLite backend. NOVAINFRA_SQLITE_DEPENDENCY tells the package
+# config file how to find the same backend for consumers.
 set(NOVAINFRA_SQLITE_DEPENDENCY "")
 set(NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY "")
 set(_use_cipher FALSE)
-set(_sqlite_target "") # will be set to the final CMake target name
-set(_sqlite_include_dirs "")
-set(_sqlite_link_libraries "")
-set(_sqlite_link_directories "")
+set(_sqlite_target "")
 
-# SQLiteCipher branch
-if(SQLITE_BACKEND STREQUAL "sqlcipher" OR SQLITE_BACKEND STREQUAL "auto")
-    # try pkg-config
+if(NOVAINFRA_SQLITE_BACKEND STREQUAL "sqlcipher" OR NOVAINFRA_SQLITE_BACKEND STREQUAL "auto")
     find_package(PkgConfig QUIET)
-
     if(PkgConfig_FOUND)
-        pkg_check_modules(PKGSQLCIPHER QUIET sqlcipher)
+        pkg_check_modules(NovaInfraSQLCipher QUIET IMPORTED_TARGET sqlcipher)
     endif()
 
-    if(PKGSQLCIPHER_FOUND)
-        message(STATUS "Using system SQLiteCipher ${PKGSQLCIPHER_VERSION} (pkg-config)")
-        set(_sqlite_include_dirs ${PKGSQLCIPHER_INCLUDE_DIRS})
-        set(_sqlite_link_directories ${PKGSQLCIPHER_LIBRARY_DIRS})
-        set(_sqlite_link_libraries ${PKGSQLCIPHER_LIBRARIES})
+    if(TARGET PkgConfig::NovaInfraSQLCipher)
+        message(STATUS "Using system SQLCipher ${NovaInfraSQLCipher_VERSION} (pkg-config)")
+        set(_sqlite_target PkgConfig::NovaInfraSQLCipher)
+        set(NOVAINFRA_SQLITE_DEPENDENCY "sqlcipher")
         set(_use_cipher TRUE)
     else()
-        # try find_library
         find_library(_sqlcipher_lib NAMES sqlcipher)
         find_path(_sqlcipher_inc NAMES sqlite3.h PATH_SUFFIXES sqlcipher)
 
         if(_sqlcipher_lib AND _sqlcipher_inc)
-            message(STATUS "Using system SQLiteCipher at ${_sqlcipher_lib}")
-            set(_sqlite_include_dirs "${_sqlcipher_inc}")
-            set(_sqlite_link_libraries "${_sqlcipher_lib}")
+            message(STATUS "Using system SQLCipher at ${_sqlcipher_lib}")
+            add_library(NovaInfraSQLCipher INTERFACE IMPORTED GLOBAL)
+            set_target_properties(NovaInfraSQLCipher PROPERTIES
+                INTERFACE_INCLUDE_DIRECTORIES "${_sqlcipher_inc}"
+                INTERFACE_LINK_LIBRARIES "${_sqlcipher_lib}")
+            set(_sqlite_target NovaInfraSQLCipher)
+            set(NOVAINFRA_SQLITE_DEPENDENCY "sqlcipher")
             set(_use_cipher TRUE)
-        else()
-            # bundled amalgamation
-            if(SQLITE_BACKEND STREQUAL "sqlcipher")
-                message(STATUS
-                    "No system SQLiteCipher found - compiling bundled amalgamation "
-                    "(crypto=${SQLCIPHER_CRYPTO})")
-                resolve_sqlcipher_crypto(_cipher_def _cipher_lib)
-                add_sqlite_amalgamation(sqlcipher_amalgamation
-                    "SQLITE_HAS_CODEC;${_cipher_def}" "${_cipher_lib}")
-                set(_sqlite_target "sqlcipher_amalgamation")
-
-                if(SQLCIPHER_CRYPTO STREQUAL "openssl")
-                    set(NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY "OpenSSL")
-                endif()
-
-                set(_use_cipher TRUE)
-            else()
-                message(STATUS "SQLiteCipher not found; falling back to plain SQLite")
+        elseif(NOVAINFRA_SQLITE_BACKEND STREQUAL "sqlcipher")
+            message(STATUS "No system SQLCipher found - compiling bundled amalgamation "
+                           "(crypto=${NOVAINFRA_SQLCIPHER_CRYPTO})")
+            resolve_sqlcipher_crypto(_cipher_def _cipher_lib)
+            add_sqlite_amalgamation(novainfra_sqlcipher_amalgamation "SQLITE_HAS_CODEC;${_cipher_def}" "${_cipher_lib}")
+            set(_sqlite_target novainfra_sqlcipher_amalgamation)
+            if(NOVAINFRA_SQLCIPHER_CRYPTO STREQUAL "openssl")
+                set(NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY "OpenSSL")
             endif()
+            set(_use_cipher TRUE)
+        elseif(NOVAINFRA_SQLITE_REQUIRE_ENCRYPTION)
+            message(FATAL_ERROR
+                "NovaInfra: NOVAINFRA_SQLITE_REQUIRE_ENCRYPTION=ON but NOVAINFRA_SQLITE_BACKEND=auto found no "
+                "SQLCipher. Install SQLCipher (pkg-config 'sqlcipher') or set NOVAINFRA_SQLITE_BACKEND=sqlcipher "
+                "to compile the bundled SQLCipher amalgamation.")
+        else()
+            message(WARNING
+                "NovaInfra: NOVAINFRA_SQLITE_BACKEND=auto found no SQLCipher; building with plain SQLite. "
+                "Databases will NOT be encrypted; a pool opened with PoolOptions::encryptionKey throws. "
+                "Set NOVAINFRA_SQLITE_BACKEND=sqlcipher or NOVAINFRA_SQLITE_REQUIRE_ENCRYPTION=ON to require "
+                "encryption.")
         endif()
     endif()
 endif()
 
-# Plain SQLite branch (also fallback for auto)
 if(NOT _use_cipher)
-    set(_plain_found FALSE)
-
-    # CMake FindSQLite3
     find_package(SQLite3 QUIET)
 
     if(SQLite3_FOUND)
         message(STATUS "Using system SQLite ${SQLite3_VERSION}")
-        set(_sqlite_target "SQLite::SQLite3")
+        set(_sqlite_target SQLite::SQLite3)
         set(NOVAINFRA_SQLITE_DEPENDENCY "SQLite3")
-        set(_plain_found TRUE)
-    endif()
-
-    # pkg_config
-    if(NOT _plain_found)
+    else()
         find_package(PkgConfig QUIET)
-
         if(PkgConfig_FOUND)
-            pkg_check_modules(PKGSQLITE3 QUIET sqlite3)
+            pkg_check_modules(NovaInfraSQLite3 QUIET IMPORTED_TARGET sqlite3)
         endif()
 
-        if(PKGSQLITE3_FOUND)
-            message(STATUS "Using system SQLite ${PKGSQLITE3_VERSION} (pkg-config)")
-            add_library(_sqlite3_pkgcfg INTERFACE IMPORTED)
-            target_include_directories(_sqlite3_pkgcfg INTERFACE ${PKGSQLITE3_INCLUDE_DIRS})
-            target_link_libraries(_sqlite3_pkgcfg INTERFACE ${PKGSQLITE3_LIBRARIES})
-            target_link_directories(_sqlite3_pkgcfg INTERFACE ${PKGSQLITE3_LIBRARY_DIRS})
-            set(_sqlite_target "_sqlite3_pkgcfg")
+        if(TARGET PkgConfig::NovaInfraSQLite3)
+            message(STATUS "Using system SQLite ${NovaInfraSQLite3_VERSION} (pkg-config)")
+            set(_sqlite_target PkgConfig::NovaInfraSQLite3)
             set(NOVAINFRA_SQLITE_DEPENDENCY "sqlite-pkg")
-            set(_plain_found TRUE)
+        else()
+            message(STATUS "No system SQLite found - compiling bundled amalgamation")
+            add_sqlite_amalgamation(novainfra_sqlite3_amalgamation "" "")
+            set(_sqlite_target novainfra_sqlite3_amalgamation)
         endif()
     endif()
-
-    # bundled amalgamation
-    if(NOT _plain_found)
-        message(STATUS "No system SQLite found - compiling bundled amalgamation")
-        add_sqlite_amalgamation(sqlite3_amalgamation "" "")
-        set(_sqlite_target "sqlite3_amalgamation")
-    endif()
-endif()
-
-if(_use_cipher AND NOT _sqlite_target)
-    set(NOVAINFRA_SQLITE_DEPENDENCY "sqlcipher")
-    add_library(NovaInfraSQLiteBackend INTERFACE IMPORTED GLOBAL)
-    set_target_properties(NovaInfraSQLiteBackend PROPERTIES
-        INTERFACE_INCLUDE_DIRECTORIES "${_sqlite_include_dirs}"
-        INTERFACE_LINK_LIBRARIES "${_sqlite_link_libraries}"
-        INTERFACE_LINK_DIRECTORIES "${_sqlite_link_directories}")
-    set(_sqlite_target NovaInfraSQLiteBackend)
-    set(_sqlite_include_dirs "")
-    set(_sqlite_link_libraries "")
-    set(_sqlite_link_directories "")
 endif()
 
 set(NOVAINFRA_SQLITE_DEPENDENCY "${NOVAINFRA_SQLITE_DEPENDENCY}" PARENT_SCOPE)
 set(NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY "${NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY}" PARENT_SCOPE)
 
-# -- Propagate the NOVAINFRA_SQLITE_POOL_USE_SQLCIPHER definition to the pool -
-# Pool code can use #ifdef NOVAINFRA_SQLITE_POOL_USE_SQLCIPHER to
-# add behavior specific to the encryption algorithm.
+if(NOVAINFRA_SQLITE_REQUIRE_ENCRYPTION AND NOT _use_cipher)
+    message(FATAL_ERROR
+        "NovaInfra: NOVAINFRA_SQLITE_REQUIRE_ENCRYPTION=ON requires NOVAINFRA_SQLITE_BACKEND=sqlcipher or auto "
+        "(currently '${NOVAINFRA_SQLITE_BACKEND}').")
+endif()
+
 if(_use_cipher)
-    message(STATUS "sqlite_pool: encryption ENABLED (SQLiteCipher)")
+    message(STATUS "sqlite_pool: encryption ENABLED (SQLCipher)")
 else()
     message(STATUS "sqlite_pool: encryption DISABLED (plain SQLite)")
 endif()
 
-# pool library
+file(GLOB SQLITE_POOL_PUBLIC_HEADERS "include/novainfra/sqlite_pool/*.h")
 file(GLOB SQLITE_POOL_SRCS "src/*.cpp")
 
-add_library(novainfra_sqlite_pool ${SQLITE_POOL_SRCS})
+add_library(novainfra_sqlite_pool ${SQLITE_POOL_SRCS} ${SQLITE_POOL_PUBLIC_HEADERS})
 add_library(NovaInfra::SqlitePool ALIAS novainfra_sqlite_pool)
 target_compile_features(novainfra_sqlite_pool PUBLIC cxx_std_17)
 target_include_directories(novainfra_sqlite_pool PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(novainfra_sqlite_pool PUBLIC NovaInfra::Core "${_sqlite_target}" ${_sqlite_link_libraries})
-
-if(_sqlite_include_dirs)
-    target_include_directories(novainfra_sqlite_pool PUBLIC ${_sqlite_include_dirs})
-endif()
-
-if(_sqlite_link_directories)
-    target_link_directories(novainfra_sqlite_pool PUBLIC ${_sqlite_link_directories})
-endif()
-
-set_target_properties(novainfra_sqlite_pool PROPERTIES EXPORT_NAME SqlitePool)
+target_link_libraries(novainfra_sqlite_pool PUBLIC NovaInfra::Core ${_sqlite_target} Threads::Threads)
 
 if(_use_cipher)
     target_compile_definitions(novainfra_sqlite_pool PUBLIC NOVAINFRA_SQLITE_POOL_USE_SQLCIPHER)
+    # Declares sqlite3_key() in SQLCipher's sqlite3.h; only our sources need it.
+    target_compile_definitions(novainfra_sqlite_pool PRIVATE SQLITE_HAS_CODEC)
 endif()
 
-if(NOT WIN32)
-    find_package(Threads REQUIRED)
-    target_link_libraries(novainfra_sqlite_pool PUBLIC Threads::Threads)
-endif()
-
-# install rules
-install(TARGETS novainfra_sqlite_pool
-    EXPORT NovaInfraTargets
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-)
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+novainfra_configure_library(novainfra_sqlite_pool SqlitePool)
+novainfra_install_headers()
 
 if(NOVAINFRA_SQLITE_POOL_BUILD_EXAMPLES)
     add_executable(example_sqlite_pool examples/sqlite_pool_example.cpp)
@@ -266,6 +200,6 @@ if(NOVAINFRA_SQLITE_POOL_BUILD_BENCHMARKS)
     target_link_libraries(novainfra_sqlite_pool_benchmarks PRIVATE NovaInfra::SqlitePool Threads::Threads)
 endif()
 
-if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
+if(NOVAINFRA_BUILD_TESTS)
     add_subdirectory(tests)
 endif()

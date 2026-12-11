@@ -1,7 +1,7 @@
-#include <logger/sinks/basic_file_sink.h>
-#include <logger/sinks/console_sink.h>
-#include <logger/logger.h>
-#include <logger/log.h>
+#include <novainfra/logger/sinks/basic_file_sink.h>
+#include <novainfra/logger/sinks/console_sink.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/log.h>
 
 #include <memory>
 #include <mutex>
@@ -22,7 +22,7 @@ int main()
     fileSink->setPattern("<%Y-%m-%d %H:%M:%S.%e> [%l] [%n] %v");
     auto logger = std::make_shared<novainfra_log::Logger>(
         "LoggerExample", novainfra::log::sinks::SinkInitList{consoleSink, fileSink});
-    logger->setLevel(novainfra_log::Level::TRACE);
+    logger->setLevel(novainfra_log::Level::Trace);
 
     logger->info("Log file - {}", kLogFile);
     logger->trace("Member API - trace.");

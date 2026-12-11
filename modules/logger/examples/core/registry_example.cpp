@@ -1,5 +1,5 @@
-#include <logger/sinks/console_sink.h>
-#include <logger/log.h>
+#include <novainfra/logger/sinks/console_sink.h>
+#include <novainfra/logger/log.h>
 
 #include <iostream>
 #include <memory>
@@ -9,9 +9,9 @@ namespace novainfra_log = novainfra::log;
 
 int main()
 {
-    const auto globalLevel = novainfra_log::Level::INFO;
+    const auto globalLevel = novainfra_log::Level::Info;
     novainfra_log::Registry::LogLevels levels{
-        {"Diagnostics", novainfra_log::Level::TRACE}
+        {"Diagnostics", novainfra_log::Level::Trace}
     };
     novainfra_log::setLevels(std::move(levels), &globalLevel);
     novainfra_log::setPattern("[%l] [%n] %v");

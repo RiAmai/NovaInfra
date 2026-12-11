@@ -1,4 +1,4 @@
-#include <thread_pool/thread_pool.h>
+#include <novainfra/thread_pool/thread_pool.h>
 
 #include <condition_variable>
 #include <cstdio>
@@ -31,6 +31,13 @@ struct ThreadPool::State {
     std::vector<std::thread> workers;
     // Number of tasks currently removed from the queue and executing.
     std::size_t activeTaskCount = 0;
+    // Abandoned tasks removed from the queue whose destructors have not finished.
+    std::size_t destroyingTaskCount = 0;
+
+    bool idleLocked() const NOVAINFRA_NOEXCEPT
+    {
+        return taskQueue.empty() && activeTaskCount == 0 && destroyingTaskCount == 0;
+    }
     // Configured worker count versus workers that are still running.
     std::size_t configuredWorkerCount = 0;
     std::size_t liveWorkerCount = 0;
@@ -165,7 +172,7 @@ void ThreadPool::taskFinished() NOVAINFRA_NOEXCEPT
     {
         std::lock_guard<std::mutex> lock(state_->mutex);
         --state_->activeTaskCount;
-        becameIdle = state_->taskQueue.empty() && state_->activeTaskCount == 0;
+        becameIdle = state_->idleLocked();
     }
     if (becameIdle) {
         state_->idle.notify_all();
@@ -202,8 +209,12 @@ void ThreadPool::workerLoop() NOVAINFRA_NOEXCEPT
                     task->run();
                 }
                 NOVAINFRA_CATCH_ALL_BODY({ handleUnhandledException(std::current_exception()); })
+                // Destroy the callable and its captures before the task counts as
+                // finished, so waitIdle() never returns while they are still alive.
+                task.reset();
             }
             NOVAINFRA_CATCH_ALL_BODY({
+                task.reset();
                 if (taskActive) {
                     taskFinished();
                 }
@@ -281,10 +292,19 @@ void ThreadPool::workerExited() NOVAINFRA_NOEXCEPT
         }
         // No worker remains to drain these tasks, so destroy them outside the lock.
         if (!state_->healthy && state_->liveWorkerCount == 0 && !state_->taskQueue.empty()) {
-            abandonedTasks = std::move(state_->taskQueue);
+            abandonedTasks.swap(state_->taskQueue);
+            state_->destroyingTaskCount += abandonedTasks.size();
         }
     }
     if (!abandonedTasks.empty()) {
+        // Destroy abandoned tasks outside the lock (their destructors may call
+        // back into the pool), then wake idle waiters.
+        const auto count = abandonedTasks.size();
+        abandonedTasks.clear();
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            state_->destroyingTaskCount -= count;
+        }
         state_->idle.notify_all();
     }
 }
@@ -295,7 +315,7 @@ void ThreadPool::waitIdle()
         NOVAINFRA_THROW(std::logic_error("ThreadPool::waitIdle() cannot be called from a worker task"));
     }
     std::unique_lock<std::mutex> lock(state_->mutex);
-    state_->idle.wait(lock, [this] { return state_->taskQueue.empty() && state_->activeTaskCount == 0; });
+    state_->idle.wait(lock, [this] { return state_->idleLocked(); });
 }
 
 void ThreadPool::shutdown() NOVAINFRA_NOEXCEPT

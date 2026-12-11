@@ -26,7 +26,7 @@ inline void report(const std::string &name, std::vector<double> samples, Clock::
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
     std::cout << std::fixed << std::setprecision(3) << name << " operations=" << operations
-              << " ops/s=" << operations / std::chrono::duration<double>(elapsed).count()
+              << " ops/s=" << static_cast<double>(operations) / std::chrono::duration<double>(elapsed).count()
               << " samples=" << samples.size();
     if (!samples.empty())
         std::cout << " latency_us p50=" << percentile(50) << " p95=" << percentile(95)

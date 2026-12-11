@@ -1,7 +1,7 @@
-#include <logger/async/async_log_thread_pool.h>
-#include <logger/async/async_logger.h>
-#include <logger/logger.h>
-#include <logger/sinks/callback_sink.h>
+#include <novainfra/logger/async/async_log_thread_pool.h>
+#include <novainfra/logger/async/async_logger.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/sinks/callback_sink.h>
 
 #include <gtest/gtest.h>
 
@@ -17,7 +17,7 @@ namespace {
 
 struct ObservedMessage {
     novainfra::SystemTimePoint timestamp;
-    novainfra::log::Level level{novainfra::log::Level::OFF};
+    novainfra::log::Level level{novainfra::log::Level::Off};
     std::string loggerName;
     std::string message;
     std::string file;
@@ -48,11 +48,11 @@ TEST(CallbackSink, ReceivesRawMessageFieldsAndEmbeddedNulls)
     constexpr auto source = novainfra::log::SourceLocation::fromStatic("callback.cpp", 27, "callbackTest");
     const std::string message("raw\0message", 11);
 
-    logger.log(timestamp, source, novainfra::log::Level::WARN,
+    logger.log(timestamp, source, novainfra::log::Level::Warn,
                std::string_view(message.data(), message.size()));
 
     EXPECT_EQ(observed.timestamp, timestamp);
-    EXPECT_EQ(observed.level, novainfra::log::Level::WARN);
+    EXPECT_EQ(observed.level, novainfra::log::Level::Warn);
     EXPECT_EQ(observed.loggerName, "callback");
     EXPECT_EQ(observed.message, message);
     EXPECT_EQ(observed.file, "callback.cpp");
@@ -83,7 +83,7 @@ TEST(CallbackSink, HonorsSinkLevelAndFlushDoesNotInvokeCallback)
     int calls = 0;
     auto sink = std::make_shared<novainfra::log::sinks::CallbackSinkSt>(
         [&calls](const novainfra::log::LogMsg &) { ++calls; });
-    sink->setLevel(novainfra::log::Level::ERROR);
+    sink->setLevel(novainfra::log::Level::Error);
     novainfra::log::Logger logger("filtered-callback", sink);
 
     logger.info("filtered");

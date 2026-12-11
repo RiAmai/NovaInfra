@@ -1,5 +1,5 @@
-#include <state_machine/runtime.h>
-#include <state_machine/state_machine.h>
+#include <novainfra/state_machine/runtime.h>
+#include <novainfra/state_machine/state_machine.h>
 
 #include <deque>
 #include <iostream>

@@ -1,5 +1,5 @@
-#include <sqlite_pool/connection_pool.h>
-#include <sqlite_pool/sqlite_error.h>
+#include <novainfra/sqlite_pool/connection_pool.h>
+#include <novainfra/sqlite_pool/sqlite_error.h>
 
 #include "../../../benchmarks/metrics.h"
 
@@ -118,23 +118,23 @@ double benchmarkPreparedWrites(Uint64 operations)
     auto statement = writer.prepare("INSERT INTO benchmark_values(value) VALUES(?)");
 
     const auto start = Clock::now();
-    writer.begin();
+    novainfra::sqlitepool::Transaction transaction(writer);
     for (Uint64 index = 0; index < operations; ++index) {
         statement.bind(1, static_cast<novainfra::Int64>(index)).exec();
     }
-    writer.commit();
+    transaction.commit();
     return elapsedSeconds(start);
 }
 
-double benchmarkManualTransaction(Uint64 operations)
+double benchmarkTransactionGuard(Uint64 operations)
 {
     TempDatabase database;
     novainfra::sqlitepool::ConnectionPool pool(database.string(), PoolOptions());
     auto writer = pool.write();
     const auto start = Clock::now();
     for (Uint64 index = 0; index < operations; ++index) {
-        writer.begin();
-        writer.commit();
+        novainfra::sqlitepool::Transaction transaction(writer);
+        transaction.commit();
     }
     return elapsedSeconds(start);
 }
@@ -157,11 +157,11 @@ void populate(novainfra::sqlitepool::ConnectionPool &pool, Uint64 rows)
     writer.exec("CREATE TABLE benchmark_values(id INTEGER NOT NULL, value TEXT NOT NULL)");
     auto statement = writer.prepare("INSERT INTO benchmark_values VALUES(?, ?)");
     const std::string value(32, 'x');
-    writer.begin();
+    novainfra::sqlitepool::Transaction transaction(writer);
     for (Uint64 index = 0; index < rows; ++index) {
         statement.bind(1, static_cast<novainfra::Int64>(index)).bind(2, value).exec();
     }
-    writer.commit();
+    transaction.commit();
 }
 
 double benchmarkTypedRead(Uint64 operations)
@@ -298,7 +298,7 @@ int main(int argc, char **argv)
     runQueryLatency(10000);
     runBenchmark("read connection lease", kLeaseOperations, benchmarkReadLease);
     runBenchmark("prepared insert/transaction", kWriteOperations, benchmarkPreparedWrites);
-    runBenchmark("manual BEGIN/COMMIT", kTransactionOperations, benchmarkManualTransaction);
+    runBenchmark("Transaction guard BEGIN/COMMIT", kTransactionOperations, benchmarkTransactionGuard);
     runBenchmark("transaction std::function", kTransactionOperations, benchmarkTransactionCallback);
     runBenchmark("typed step read", kReadRows, benchmarkTypedRead);
     runBenchmark("RowSet materialization", kReadRows, benchmarkMaterializedRead);

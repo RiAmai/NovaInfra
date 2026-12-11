@@ -1,36 +1,38 @@
-# NovaInfra Config 模块文档
+# NovaInfra Config Module
 
-`NovaInfra::Config` 是 NovaInfra 提供的 C++17 配置加载模块，负责把 TOML 文件、环境变量和命令行参数合并为经过 Schema 校验的不可变配置快照。
+**English** | [简体中文](config.zh-CN.md)
 
-模块特点：
+`NovaInfra::Config` is NovaInfra's C++17 configuration loading module. It merges TOML files, environment variables and command-line arguments into an immutable configuration snapshot validated against a Schema.
 
-- 配置来源有明确且固定的优先级。
-- 支持多个 TOML 文件按顺序叠加。
-- 支持默认值、必填字段、类型检查、范围检查和自定义校验器。
-- 加载失败时一次返回全部诊断信息。
-- 快照发布后可以安全地被多个线程读取。
-- 可选轮询配置文件，并在校验成功后原子替换快照。
-- 公共头文件不暴露 toml++ 类型。
-- 支持 `NOVAINFRA_NO_EXCEPTIONS=ON` 构建。
+Features:
 
-Config 不负责远程配置中心、配置文件写回、加密存储或全局单例。应用负责管理
-`ConfigManager` 的生命周期，并决定读取到的配置如何应用到 Logger、ThreadPool 或其他模块。
+- Configuration sources have a clear, fixed precedence.
+- Several TOML files can be layered in order.
+- Default values, required fields, type checks, range checks and custom validators.
+- A failed load returns all diagnostics at once.
+- Once published, a snapshot can be read by many threads at the same time.
+- Optional polling of configuration files, with an atomic snapshot swap after successful validation.
+- Public headers do not expose toml++ types.
+- Supports `NOVAINFRA_NO_EXCEPTIONS=ON` builds.
 
-## 模块架构
+Config does not provide a remote configuration center, writing configuration files back, encrypted storage or a global singleton. The application manages the lifetime of
+`ConfigManager` and decides how the loaded configuration is applied to Logger, ThreadPool or other modules.
 
-Config 把多个外部来源转换成一个经过 Schema 校验的不可变 `Snapshot`。加载和重载都复用同一条
-构建管线；文件监听器只负责触发重载，不改变配置合并规则。
+## Module architecture
+
+Config turns several external sources into one immutable `Snapshot` validated against the Schema. Load and reload share the same
+build pipeline; the file watcher only triggers reloads and does not change the merge rules.
 
 ```mermaid
 flowchart LR
-    Defaults[Schema 默认值]
-    Files[TOML 文件]
-    Env[环境变量]
-    Args[命令行参数]
-    Merge[按优先级合并 Value]
-    Validate[Schema 类型与约束校验]
-    Snapshot[不可变 Snapshot]
-    Watch[文件轮询线程]
+    Defaults[Schema defaults]
+    Files[TOML files]
+    Env[Environment variables]
+    Args[Command-line arguments]
+    Merge[Merge Values by precedence]
+    Validate[Schema type and constraint validation]
+    Snapshot[Immutable Snapshot]
+    Watch[File polling thread]
     Callback[ChangeCallback]
 
     Defaults --> Merge
@@ -38,44 +40,44 @@ flowchart LR
     Env --> Merge
     Args --> Merge
     Merge --> Validate
-    Validate -->|成功| Snapshot
-    Watch -->|触发 reload| Files
+    Validate -->|success| Snapshot
+    Watch -->|trigger reload| Files
     Snapshot --> Callback
-    Validate -->|失败，保留旧快照| Callback
+    Validate -->|failure, keep old snapshot| Callback
 ```
 
-### 组件职责与数据流
+### Components and data flow
 
-- `Schema` 保存字段类型、默认值、必填标记、范围/长度/枚举约束、自定义校验器和敏感字段标记。
-- `Value` 是不暴露 toml++ 类型的内部树，支持标量、数组和对象；对象递归合并，标量和数组整体覆盖。
-- `ConfigManager::buildSnapshot()` 依次读取文件、环境变量和命令行，执行类型转换、来源合并、默认值注入和校验。
-- `Snapshot` 持有发布后的配置树，只提供读取和脱敏输出，不允许调用方修改已发布内容。
-- `startWatching()` 创建独立轮询线程，根据文件变化和 debounce 设置调用重载；监听线程不直接修改当前快照。
+- `Schema` stores field types, default values, required flags, range/length/enumeration constraints, custom validators and secret-field flags.
+- `Value` is an internal tree that does not expose toml++ types. It supports scalars, arrays and objects; objects merge recursively, and scalars and arrays are replaced as a whole.
+- `ConfigManager::buildSnapshot()` reads files, environment variables and the command line in that order, then performs type conversion, source merging, default injection and validation.
+- `Snapshot` holds the published configuration tree. It only offers reads and redacted output; callers cannot modify published content.
+- `startWatching()` creates a dedicated polling thread that triggers reloads based on file changes and the debounce setting; the watcher thread never modifies the current snapshot directly.
 
-来源合并顺序为 `Schema 默认值 < TOML 文件 < 环境变量 < 命令行参数`。任一来源出现语法、读取、类型或
-约束错误时，构建返回聚合诊断，不发布半成品快照。
+Sources are merged in the order `Schema defaults < TOML files < environment variables < command-line arguments`. If any source has a syntax, read, type or
+constraint error, the build returns aggregated diagnostics and never publishes a partial snapshot.
 
-### 并发、生命周期与失败处理
+### Concurrency, lifetime and failure handling
 
-`ConfigManager::Impl` 使用重载互斥量串行化构建，并通过原子共享指针替换当前
-`shared_ptr<const Snapshot>`。快照通过共享指针原子取得；持有快照后的查询无需 Manager 锁，重载期间继续看到旧快照。
-监听线程由 `ConfigManager` 管理，析构或 `stopWatching()` 会唤醒并 join 线程。监听回调在发布结果后调用，
-校验器或回调抛出的异常会停止监听，并由 `watchFailure()` 保存；普通解析/校验错误通过回调返回，监听继续运行。
+`ConfigManager::Impl` serialises builds with a reload mutex and replaces the current
+`shared_ptr<const Snapshot>` through an atomic shared pointer. Readers obtain the snapshot atomically, and later queries do not need the Manager lock; during a reload, readers keep seeing the old snapshot.
+The watcher thread is owned by `ConfigManager`; the destructor and `stopWatching()` wake it and join it. The watch callback runs after the result is published.
+An exception thrown by a validator or callback stops watching and is stored in `watchFailure()`; ordinary parse or validation errors are reported through the callback and watching continues.
 
-### 依赖边界
+### Dependency boundaries
 
-Config 依赖 `NovaInfra::Core`、C++17 线程库和 toml++ 实现细节。toml++ 只出现在模块内部，公共 API 使用
-`Value`、`Schema`、`Snapshot` 和 `Result`；Config 不依赖 Logger、ThreadPool 或 EventBus。
+Config depends on `NovaInfra::Core`, the C++17 thread library and toml++. toml++ is used only inside the module; the public API uses
+`Value`, `Schema`, `Snapshot` and `Result`. Config does not depend on Logger, ThreadPool or EventBus.
 
-## 快速开始
+## Quick start
 
-### 定义 Schema
+### Define a Schema
 
-使用 `Schema::required<T>()` 声明必填项，使用 `Schema::optional<T>()` 声明带默认值的可选项。
-配置键使用点分隔的层级路径：
+Declare required keys with `Schema::required<T>()` and optional keys with defaults with `Schema::optional<T>()`.
+Configuration keys are dot-separated hierarchical paths:
 
 ```cpp
-#include <config/config.h>
+#include <novainfra/config/config.h>
 
 #include <cstdint>
 #include <string>
@@ -86,12 +88,12 @@ schema.optional<std::string>("server.host", "127.0.0.1");
 schema.optional<bool>("server.tls", false);
 ```
 
-`server.port` 对应 TOML 中的 `[server]` 表下的 `port` 字段。
+`server.port` corresponds to the `port` field in the TOML `[server]` table.
 
-### 加载配置
+### Load the configuration
 
 ```cpp
-#include <config/config.h>
+#include <novainfra/config/config.h>
 
 #include <iostream>
 #include <utility>
@@ -123,12 +125,12 @@ int main(int argc, const char **argv)
 }
 ```
 
-`ConfigManager::load()` 返回 `Result<ConfigManager>`。返回成功时，配置已经完成文件读取、来源合并、
-默认值注入和 Schema 校验；返回失败时，不会产生可用的半成品 Manager。
+`ConfigManager::load()` returns `Result<ConfigManager>`. On success, the files have been read, the sources merged,
+defaults injected and the Schema validated; on failure you never get a partially built Manager.
 
-### 配置文件示例
+### Example configuration file
 
-`app.toml`：
+`app.toml`:
 
 ```toml
 [server]
@@ -137,36 +139,36 @@ port = 8080
 tls = false
 ```
 
-启动时可以使用环境变量或命令行覆盖文件中的值：
+At startup, environment variables or the command line can override values from the file:
 
 ```bash
-APP_SERVER_PORT=9090 ./my_app --server.tls=true
+APP_SERVER__PORT=9090 ./my_app --server.tls=true
 ```
 
-最终结果为：`server.host` 来自 TOML，`server.port` 来自环境变量，`server.tls` 来自命令行。
+The result: `server.host` comes from TOML, `server.port` from the environment variable and `server.tls` from the command line.
 
-## 配置来源和优先级
+## Configuration sources and precedence
 
-Config 按以下顺序合并来源，后面的来源覆盖前面的来源：
+Config merges sources in the following order; later sources override earlier ones:
 
 ```text
-Schema 默认值 < TOML 文件 < 环境变量 < 命令行参数
+Schema defaults < TOML files < environment variables < command-line arguments
 ```
 
-### Schema 默认值
+### Schema defaults
 
-默认值只在对应键不存在时注入：
+A default is injected only when the key is absent:
 
 ```cpp
 schema.optional<std::int64_t>("server.port", 8080);
 ```
 
-如果 TOML、环境变量或命令行提供了 `server.port`，这些值会覆盖 `8080`。
-如果已有父节点不是对象（例如 `server = "broken"`），默认值注入会返回 `TYPE_MISMATCH`，保留原父节点。
+If TOML, an environment variable or the command line provides `server.port`, that value overrides `8080`.
+If an existing parent node is not an object (for example `server = "broken"`), default injection returns `TYPE_MISMATCH` and keeps the original parent node.
 
-### 多个 TOML 文件
+### Multiple TOML files
 
-文件按照传入顺序读取和合并，后一个文件覆盖前一个文件：
+Files are read and merged in the order given; a later file overrides an earlier one:
 
 ```cpp
 std::vector<novainfra::config::FileSpec> files{
@@ -178,15 +180,15 @@ std::vector<novainfra::config::FileSpec> files{
 auto loaded = novainfra::config::ConfigManager::load(std::move(schema), files);
 ```
 
-`FileSpec::required` 的含义：
+Meaning of `FileSpec::required`:
 
-- `true`：文件不存在或无法读取时加载失败。
-- `false`：文件不存在时视为空配置继续加载；如果文件存在但 TOML 语法错误，仍然加载失败。
+- `true`: loading fails if the file does not exist or cannot be read.
+- `false`: a missing file is treated as empty configuration and loading continues; if the file exists but has a TOML syntax error, loading still fails.
 
-可选文件存在但无法读取，或路径指向目录时，会返回 `FILE_READ`，不会按文件缺失处理。
-必需文件不存在返回 `FILE_NOT_FOUND`。
+An optional file that exists but cannot be read, or a path that points to a directory, returns `FILE_READ` instead of being treated as missing.
+A missing required file returns `FILE_NOT_FOUND`.
 
-对象会递归合并。标量和数组是整体替换，不会逐元素合并：
+Objects merge recursively; scalars and arrays are replaced as a whole, not merged element by element:
 
 ```toml
 # config.toml
@@ -201,12 +203,13 @@ port = 8080
 port = 443
 ```
 
-合并后同时保留 `server.host` 和新的 `server.port`。
+After merging, both `server.host` and the new `server.port` are present.
 
-### 环境变量
+### Environment variables
 
-传入 `envPrefix` 后，Config 会扫描当前进程环境变量。环境变量名去掉前缀后，所有下划线会转换为
-层级分隔符，并统一转换为小写：
+When `envPrefix` is given, Config reads environment variables whose names start with that prefix (case-sensitive). After the prefix is removed,
+a double underscore `__` separates levels, a single `_` stays part of the key, and the name is converted to lower case.
+This is the same convention as ASP.NET Core and pydantic-settings:
 
 ```cpp
 auto loaded = novainfra::config::ConfigManager::load(
@@ -214,23 +217,46 @@ auto loaded = novainfra::config::ConfigManager::load(
 ```
 
 ```text
-APP_SERVER_PORT=9090       -> server.port = 9090
-APP_SERVER_HOST=example    -> server.host = "example"
-APP_SERVER_TLS=1           -> server.tls = true
-APP_SERVER_TLS=off         -> server.tls = false
+APP_SERVER__PORT=9090          -> server.port = 9090
+APP_SERVER__HOST=example       -> server.host = "example"
+APP_SERVER__TLS=off            -> server.tls = false
+APP_DATABASE__POOL_SIZE=16     -> database.pool_size = 16
+APP_REQUEST_TIMEOUT=2.5        -> request_timeout = 2.5
 ```
 
-环境变量会根据 Schema 中声明的类型转换：字符串原样保留；整数支持十进制和 `0x` 十六进制；
-浮点数按浮点格式解析；布尔值支持 `true/false`、`yes/no`、`on/off` 和 `1/0`。
+A prefixed variable that matches no Schema key (including keys under an `allowUnknown()` prefix and child keys of a `Value` field) is **ignored**
+and does not make `load()`/`reload()` fail. Container platforms inject such variables automatically; for example Kubernetes injects
+`<SERVICE>_PORT=tcp://...` for every Service in the same namespace. If a service name happens to equal the prefix (`APP_PORT`), strict handling would stop
+the application from starting. Ignored variables are recorded as `Severity::WARNING` diagnostics:
 
-整数必须完整落入声明类型的 64 位范围，无符号整数不接受负号。浮点数不接受 NaN、无穷大或溢出值；
-非法值返回 `TYPE_MISMATCH`。命令行覆盖同样执行这些检查。
+- After a successful load, read them with `Snapshot::warnings()`; logging them at startup is recommended.
+- After a failed load, they follow the errors in `Error::diagnostics`, and `Error::message()` labels them `[Config Warning - ...]`.
+  For example, when a misspelled variable leaves a required key missing, the error output also names the ignored variable.
 
-已声明字段无法转换时，会返回 `TYPE_MISMATCH` 诊断，不会静默使用默认值。
+Diagnostics contain only the variable name, never its value. If a variable still uses the 0.1 single-underscore spelling (`APP_SERVER_PORT`) and its dotted form is a declared
+key, the warning suggests the new spelling `APP_SERVER__PORT`. A variable that is empty after removing the prefix or contains an empty level (such as `APP____X`, or one that starts or ends
+with `__`) is also ignored, with an `INVALID_VALUE` warning.
 
-### 命令行参数
+Two cases return a `DUPLICATE_KEY` error: two variables that differ only in case map to the same key (`APP_SERVER__PORT` and
+`APP_server__port`), or one variable is the parent path of another (`APP_PLUGIN` and `APP_PLUGIN__NAME`).
+The order in which environment variables are read is undefined, so there is no way to decide which value should win.
 
-Config 解析从 `argv[1]` 开始的命令行参数，支持以下形式：
+Environment variables are read once, on the thread that calls `load()` or `reload()`. Reloads triggered by the file watcher reuse the environment read by the most recent
+`load()`/`reload()` and do not access the process environment, so they do not race with `setenv()` on application threads;
+after changing environment variables, call `reload()` explicitly for the change to take effect. `setenv()` still must not run concurrently with `load()`/`reload()` themselves;
+this is a limitation of the POSIX environment interface.
+
+Environment values are converted according to the type declared in the Schema: strings are kept as is; integers accept decimal and `0x` hexadecimal;
+floating-point values are parsed in floating-point format; booleans accept `true/false`, `yes/no`, `on/off` and `1/0`.
+
+Integers must fit entirely in the 64-bit range of the declared type, and unsigned integers do not accept a minus sign. Floating-point values reject NaN, infinity and overflowing values;
+invalid values return `TYPE_MISMATCH`. Command-line overrides go through the same checks.
+
+If a declared field cannot be converted, a `TYPE_MISMATCH` diagnostic is returned; the default is never used silently.
+
+### Command-line arguments
+
+Config parses command-line arguments starting at `argv[1]` and supports these forms:
 
 ```bash
 ./my_app --server.port=9090
@@ -238,17 +264,17 @@ Config 解析从 `argv[1]` 开始的命令行参数，支持以下形式：
 ./my_app --no-server.tls
 ```
 
-- `--key=value`：设置一个配置键。
-- `--set key=value`：显式设置一个配置键。
-- `--no-key`：把布尔配置键设置为 `false`。
-- `--`：停止 Config 参数解析，后面的参数由应用自行处理。
+- `--key=value`: set one configuration key.
+- `--set key=value`: set one configuration key explicitly.
+- `--no-key`: set a boolean configuration key to `false`.
+- `--`: stop Config argument parsing; the remaining arguments are left to the application.
 
-当前实现要求带值参数使用 `=`。例如 `--server.port 9090` 不会被当作配置覆盖。
-缺少 `=`、`--set` 没有后续值等情况会返回 `INVALID_COMMAND_LINE` 诊断。
+The current implementation requires `=` for arguments with a value. For example, `--server.port 9090` is not treated as a configuration override.
+A missing `=`, `--set` without a following value and similar cases return an `INVALID_COMMAND_LINE` diagnostic.
 
-## TOML 数据类型
+## TOML data types
 
-Config 的内部 `Value` 支持空值、布尔值、有符号整数、无符号整数、浮点数、字符串、数组和对象。
+Config's internal `Value` supports null, boolean, signed integer, unsigned integer, floating point, string, array and object.
 
 ```toml
 enabled = true
@@ -261,21 +287,29 @@ hosts = ["127.0.0.1", "127.0.0.2"]
 path = "data/app.db"
 ```
 
-TOML 解析由 toml++ 3.4.0 完成。语法错误会包含文件路径、行号、列号和解析器诊断信息。
-Config 不会把一个错误的文件降级为空配置。
+TOML is parsed by toml++ 3.4.0. Syntax errors include the file path, line, column and the parser's diagnostic.
+Config never downgrades a broken file to empty configuration.
 
-## Schema 校验
+TOML date, time and date-time values are converted to RFC 3339 text strings (such as `1979-05-27`, `07:32:00.5`,
+`1979-05-27T00:32:00.999999-07:00`); declare the corresponding Schema fields as `std::string`. Version 0.1 converted these values to null.
 
-### 必填项和默认值
+A quoted key containing dots (`"server.port" = 8080`) refers to the same path as `server.port` and is expanded into nested keys when loaded.
+Defining the same key both ways in one file, or when the parent key is already a scalar (`server = 1` and `"server.port" = 8080`),
+returns `DUPLICATE_KEY` with line and column. An empty key name or one with an empty level (`"a..b"`) returns `INVALID_VALUE`.
+Keys with the same name in different files still override each other in file order.
+
+## Schema validation
+
+### Required keys and defaults
 
 ```cpp
 schema.required<std::string>("database.path");
 schema.optional<std::int64_t>("database.pool_size", 4);
 ```
 
-缺少 `database.path` 会导致加载失败。`database.pool_size` 缺少时会注入 `4`。
+Loading fails when `database.path` is missing; when `database.pool_size` is missing, `4` is injected.
 
-### 数值范围
+### Numeric ranges
 
 ```cpp
 schema.required<std::int64_t>(
@@ -285,10 +319,10 @@ schema.optional<double>(
     "server.timeout_seconds", 5.0, novainfra::config::FieldConstraints{0.1, 300.0, {}, {}, {}});
 ```
 
-范围校验失败会返回 `INVALID_VALUE`。范围字段使用 `double` 表示约束；整数比较保留整数自身的精度，
-但约束边界本身仍受 `double` 表示范围限制。NaN 边界会返回 `INVALID_VALUE`。
+A failed range check returns `INVALID_VALUE`. Range constraints are stored as `double`; integer comparisons keep the integer's own precision,
+but the bounds themselves are limited by what `double` can represent. A NaN bound also returns `INVALID_VALUE`.
 
-### 字符串约束和枚举
+### String constraints and enumerations
 
 ```cpp
 novainfra::config::FieldConstraints modeConstraints;
@@ -300,11 +334,14 @@ schema.optional<std::string>(
     "runtime.mode", "development", modeConstraints);
 ```
 
-`minLength` 和 `maxLength` 适用于字符串，`allowed` 目前按完整字符串匹配。
+`minLength` and `maxLength` apply to strings; `allowed` currently matches whole strings.
 
-### 自定义校验器
+Each path may be declared only once. On a duplicate declaration the first one wins, and `validate()` (as well as `load()`/`reload()`) returns
+`DUPLICATE_KEY`, so the type or constraints of the later declaration are not silently ignored.
 
-校验器接收已经完成来源合并和类型转换的 `Value`。返回空 `std::optional` 表示通过，返回字符串表示失败原因：
+### Custom validators
+
+A validator receives the `Value` after source merging and type conversion. Return an empty `std::optional` to pass, or a string with the reason for failure:
 
 ```cpp
 schema.required<std::string>(
@@ -320,40 +357,40 @@ schema.required<std::string>(
     });
 ```
 
-### 未知键
+### Unknown keys
 
-默认情况下，Schema 未声明的叶子键会导致 `UNKNOWN_KEY` 错误：
+By default, a leaf key not declared in the Schema causes an `UNKNOWN_KEY` error:
 
 ```toml
 unexpected = true
 ```
 
-如果应用需要保留插件或扩展字段，可以显式允许一个前缀：
+If the application needs to keep plugin or extension fields, it can allow a prefix explicitly:
 
 ```cpp
 schema.allowUnknown("plugin");
 ```
 
-这只允许 `plugin` 或 `plugin.*` 下的键，其他未知键仍然失败。传入空前缀可以允许所有未知键，
-但这会降低拼写错误的可发现性，生产配置通常应保持默认的严格模式。
+This allows only keys at `plugin` and under `plugin.*`; other unknown keys are still errors. An empty prefix allows every unknown key,
+but makes typos harder to catch, so production configuration should usually keep the default strict mode.
 
-如果整个对象需要由业务自行解析，可声明 `schema.required<novainfra::config::Value>("plugin")`。
-此时 `plugin` 下的子键也被视为已声明，其他路径仍需单独声明或允许。
+If a whole object is parsed by the application itself, declare `schema.required<novainfra::config::Value>("plugin")`.
+Child keys under `plugin` then count as declared; other paths still need their own declaration or an allowed prefix.
 
-### 敏感字段
+### Secret fields
 
-Schema 注册字段时可以标记为敏感字段：
+A field can be marked as secret when it is registered:
 
 ```cpp
 schema.required<std::string>("database.password", {}, true);
 ```
 
-敏感字段元数据可通过 `Schema::isSecret()` 查询。调试输出应使用快照默认的脱敏形式，避免把凭据
-写入日志或错误报告。应用仍然可以通过 `Snapshot::get<std::string>()` 显式读取原始值。
+Secret-field metadata can be queried with `Schema::isSecret()`. Debug output should use the snapshot's default redacted form so that credentials
+do not end up in logs or error reports. The application can still read the original value explicitly with `Snapshot::get<std::string>()`.
 
-## 读取快照
+## Reading snapshots
 
-### 类型化读取
+### Typed reads
 
 ```cpp
 const auto snapshot = manager.snapshot();
@@ -367,13 +404,13 @@ if (!port) {
 }
 ```
 
-`Snapshot::get<T>()` 支持字符串、布尔值、有符号整数、无符号整数和浮点数。整数读取会检查目标类型上下界；
-例如配置为 `5000000000` 时，`get<int>()` 返回 `TYPE_MISMATCH`，`get<std::int64_t>()` 可正常读取。
-浮点读取可以接受整数值；非有限值、超出目标类型范围或转换后下溢为零会返回 `TYPE_MISMATCH`。
+`Snapshot::get<T>()` supports strings, booleans, signed integers, unsigned integers and floating-point values. Integer reads check the bounds of the target type;
+for example, with a configured value of `5000000000`, `get<int>()` returns `TYPE_MISMATCH` while `get<std::int64_t>()` reads it normally.
+Floating-point reads accept integer values; non-finite values, values outside the target type's range, or values that underflow to zero return `TYPE_MISMATCH`.
 
-### 通用 Value 访问
+### Generic Value access
 
-需要处理动态或扩展配置时，可以读取 `Value`：
+For dynamic or extension configuration, read a `Value`:
 
 ```cpp
 auto plugin = snapshot.get<novainfra::config::Value>("plugin");
@@ -382,7 +419,13 @@ if (plugin) {
 }
 ```
 
-也可以使用：
+`Value::toString()` replaces every string with `"<redacted>"` by default; pass `false` explicitly for the original text. `Value` carries no
+Schema secret-field information, so it does not mask secret numbers or booleans; use `Snapshot::dump()` to redact by secret flag.
+
+`find()`, `contains()`, `get<T>()` and `Value::find()`/`at()`/`operator[]` accept `std::string_view`,
+look up the path one dot-separated segment at a time and do not allocate. Empty segments in a path are skipped (`a..b` is the same as `a.b`).
+
+Also available:
 
 ```cpp
 snapshot.contains("server.port");
@@ -391,18 +434,18 @@ snapshot.root();
 snapshot.dump();
 ```
 
-`dump()` 默认掩盖所有字符串，并按 Schema 的 `secret` 标记掩盖数字、布尔值、数组或整个子树；`dump(false)` 输出原值。对象键和字符串中的引号、反斜线及控制字符会转义。
-脱敏也覆盖 TOML 中含字面点号的键；例如敏感路径 `credentials.pin` 会同时掩盖嵌套键和字面键 `"credentials.pin"`。
+`dump()` masks every string by default, and masks numbers, booleans, arrays or whole subtrees according to the Schema's `secret` flag; `dump(false)` prints the original values. Quotes, backslashes and control characters in object keys and strings are escaped.
+Redaction also covers TOML keys that contain literal dots; for example, the secret path `credentials.pin` masks both the nested key and the literal key `"credentials.pin"`.
 
-`find()` 找不到键时返回 `nullptr`。
+`find()` returns `nullptr` when the key is not found.
 
-### 快照生命周期
+### Snapshot lifetime
 
-快照共享不可变配置树和秘密字段元数据，复制和 `ConfigManager::snapshot()` 的复杂度为 O(1)。Manager 后续 reload 不会修改已经取得的快照。多个线程可以同时读取各自持有的快照，不需要额外的配置锁。快照内部布局已变更，升级后请重新编译应用。
+Snapshots share the immutable configuration tree and the secret-field metadata, so copying a snapshot and calling `ConfigManager::snapshot()` are O(1). Later reloads of the Manager do not modify a snapshot you already hold. Several threads can read the snapshots they hold at the same time without an extra configuration lock. The internal layout of snapshots has changed, so applications must be recompiled after upgrading.
 
-## 错误和诊断
+## Errors and diagnostics
 
-Config 核心 API 使用 `Result<T>`，不要求通过异常传递配置错误：
+Config's core API reports configuration errors through `Result<T>` and does not rely on exceptions:
 
 ```cpp
 auto loaded = novainfra::config::ConfigManager::load(std::move(schema), files);
@@ -413,27 +456,30 @@ if (!loaded) {
 }
 ```
 
-`Error::message()` 会把所有诊断格式化为多行文本。诊断包含错误类别、相关配置路径、来源、TOML 行列号和面向调用方的描述。
+`Error::message()` formats all diagnostics as multi-line text. A diagnostic contains the error category, the related configuration path, the source, the TOML line and column, and a description for the caller.
 
-`ErrorCode` 枚举量遵循项目统一约定，使用全大写蛇形命名。常见错误码：
+`ErrorCode` enumerators follow the project-wide convention of upper-case snake case. Common error codes:
 
-| 错误码 | 含义 |
+| Error code | Meaning |
 |---|---|
-| `FILE_NOT_FOUND` | 必需 TOML 文件不存在 |
-| `FILE_READ` | TOML 文件存在但无法读取或不是普通文件 |
-| `PARSE` | TOML 语法解析失败 |
-| `INVALID_COMMAND_LINE` | 命令行格式错误 |
-| `TYPE_MISMATCH` | 来源值与 Schema 类型不匹配 |
-| `MISSING_REQUIRED` | 缺少必填键 |
-| `INVALID_VALUE` | 范围、长度或自定义校验失败 |
-| `UNKNOWN_KEY` | 出现未声明配置键 |
-| `RELOAD_FAILED` | Manager 状态无效导致 reload 失败 |
+| `FILE_NOT_FOUND` | A required TOML file does not exist |
+| `FILE_READ` | A TOML file exists but cannot be read or is not a regular file |
+| `PARSE` | TOML syntax parsing failed |
+| `INVALID_COMMAND_LINE` | Malformed command line |
+| `TYPE_MISMATCH` | A source value does not match the Schema type |
+| `MISSING_REQUIRED` | A required key is missing |
+| `INVALID_VALUE` | Range, length or custom validation failed |
+| `UNKNOWN_KEY` | An undeclared configuration key appeared; only a warning for environment variables |
+| `DUPLICATE_KEY` | A key defined twice in one file, conflicting environment variables, or a duplicate Schema declaration |
+| `RELOAD_FAILED` | Reload failed because the Manager state is invalid |
 
-一次加载会聚合 Schema 校验问题。例如配置同时缺少两个必填字段并包含一个未知键时，调用方可以一次看到三个诊断，而不需要反复启动程序。
+Diagnostics whose `Diagnostic::severity` is `Severity::WARNING` do not cause a failure; see the "Environment variables" section.
 
-## 配置重载和文件监听
+One load collects every Schema validation problem. For example, if the configuration is missing two required fields and contains one unknown key, the caller sees all three diagnostics at once and does not have to restart the program repeatedly.
 
-### 显式 reload
+## Reloading and file watching
+
+### Explicit reload
 
 ```cpp
 auto result = manager.reload();
@@ -442,9 +488,9 @@ if (!result) {
 }
 ```
 
-`reload()` 会重新读取全部 TOML 文件、环境变量和命令行来源，然后重新执行合并、默认值注入和 Schema 校验。失败时保留旧快照；成功时一次性替换当前快照。
+`reload()` rereads every TOML file, the environment variables and the command-line source, then repeats merging, default injection and Schema validation. On failure the old snapshot is kept; on success the current snapshot is replaced in one step.
 
-### 轮询监听
+### Polling watcher
 
 ```cpp
 novainfra::config::WatchOptions options;
@@ -465,41 +511,45 @@ auto watching = manager.startWatching(
     });
 ```
 
-监听器使用标准库轮询配置文件修改时间，不依赖 inotify。检测到变化后会等待去抖时间，再重新检查文件并执行完整 reload：
+The watcher uses the standard library to poll the modification time and size of the configuration files and does not depend on inotify. After detecting a change it waits for the debounce time, checks the files again and runs a full reload:
 
-1. 读取全部配置来源。
-2. 合并配置树。
-3. 注入默认值。
-4. 执行全部 Schema 校验。
-5. 全部成功后原子替换快照。
+1. Read all configuration sources.
+2. Merge the configuration tree.
+3. Inject defaults.
+4. Run all Schema validation.
+5. Atomically replace the snapshot once everything succeeded.
 
-任一步失败都不会替换旧快照，并通过回调的 `error` 参数报告诊断。回调的 `error` 为 `nullptr` 表示 reload 成功。
-不传回调时，监听器仍会在校验成功后发布新快照。
+If any step fails, the old snapshot is not replaced and the diagnostics are reported through the callback's `error` parameter. An `error` of `nullptr` means the reload succeeded.
+Without a callback, the watcher still publishes the new snapshot after successful validation.
 
-`WatchOptions::interval` 必须大于零，`debounce` 不能为负；无效参数使 `startWatching()` 返回
-`INVALID_VALUE`。停止监听会唤醒等待中的线程，无需等待完整轮询间隔。
+A failed reload is retried at every following polling interval, even if the files appear unchanged. The watcher may have read a file that an editor or
+deployment tool had only half written, and the final write may fall within the same timestamp resolution with an unchanged file size. If a retry fails again and the files have not changed, the callback is not
+called again; when a retry succeeds, the callback receives `error == nullptr`. The watcher thread does not read the process environment; see the "Environment variables" section.
 
-在支持异常的构建中，若监听回调抛出异常，自动监听会停止；异常可通过
-`manager.watchFailure()` 获取（类型为 `std::exception_ptr`）。再次成功启动监听会清除旧异常。
-成功重载的快照在调用回调前已发布，因此回调异常不会回滚该快照。应用应根据异常决定是否恢复监听，
-并处理可能尚未完成的业务配置应用。
+`WatchOptions::interval` must be greater than zero and `debounce` must not be negative; invalid options make `startWatching()` return
+`INVALID_VALUE`. Stopping the watcher wakes the waiting thread without waiting for a full polling interval.
 
-停止监听：
+In builds with exceptions, automatic watching stops if the watch callback throws; the exception is available through
+`manager.watchFailure()` (of type `std::exception_ptr`). Successfully starting the watcher again clears the old exception.
+A successfully reloaded snapshot is published before the callback is called, so a callback exception does not roll it back. The application should decide from the exception whether to resume watching,
+and deal with any application-side configuration the callback may not have finished applying.
+
+To stop watching:
 
 ```cpp
 manager.stopWatching();
 ```
 
-Manager 析构时也会停止监听线程。回调中可调用 `stopWatching()` 发出停止请求；旧监听线程尚未退出时，
-`startWatching()` 返回 `RELOAD_FAILED`。监听回调运行在线程中，应该保持短小，不应执行长时间的文件或网络操作。
+The Manager destructor also stops the watcher thread. A callback may call `stopWatching()` to request a stop; while the old watcher thread has not exited yet,
+`startWatching()` returns `RELOAD_FAILED`. The watch callback runs on the watcher thread, so keep it short and do not perform slow file or network operations in it.
 
-多个外部线程可并发调用 `stopWatching()`：一个调用负责 join，其余调用等待回收完成后返回，
-不会继续 join 随后重启的监听线程。停止过程中启动监听会返回 `RELOAD_FAILED`，调用方可在停止完成后重试。
-若其他线程已成功重启监听，先前的 `stopWatching()` 返回时 `watching()` 可能为 `true`。
+Several external threads may call `stopWatching()` concurrently: one call performs the join, and the others wait for the cleanup to finish and then return,
+without joining a watcher thread that was restarted afterwards. Starting the watcher while a stop is in progress returns `RELOAD_FAILED`; the caller can retry after the stop completes.
+If another thread has already restarted the watcher successfully, `watching()` may be `true` when the earlier `stopWatching()` returns.
 
-## 构建与测试
+## Build and test
 
-### NovaInfra 仓库内构建
+### Building inside the NovaInfra repository
 
 ```bash
 cmake --preset linux-ninja-debug
@@ -507,59 +557,60 @@ cmake --build --preset build-linux-ninja-debug -j2
 ctest --test-dir build/linux-ninja-debug -R '^Config' --output-on-failure
 ```
 
-Config 模块由 `MODULES_CONFIG_ENABLE` 控制，示例由 `NOVAINFRA_CONFIG_BUILD_EXAMPLES` 控制：
+The Config module is controlled by `NOVAINFRA_ENABLE_CONFIG` and its examples by `NOVAINFRA_CONFIG_BUILD_EXAMPLES`:
 
 ```bash
 cmake -S . -B build/config \
-  -DMODULES_CONFIG_ENABLE=ON \
+  -DNOVAINFRA_ENABLE_CONFIG=ON \
   -DNOVAINFRA_CONFIG_BUILD_EXAMPLES=ON
 ```
 
-### 外部项目使用
+### Using it from an external project
 
 ```cmake
-find_package(NovaInfra CONFIG REQUIRED)
+find_package(NovaInfra CONFIG REQUIRED COMPONENTS Config)
 
 add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE NovaInfra::Config)
 ```
 
-如果安装目录不在系统搜索路径中，设置 `CMAKE_PREFIX_PATH`。Config 的公共头文件位于
-`<config/config.h>` 等路径。toml++ 是 Config 的私有构建依赖，应用不需要直接包含或链接 toml++。
+If the install directory is not on the system search path, set `CMAKE_PREFIX_PATH`. Config's public headers live at paths such as
+`<novainfra/config/config.h>`. toml++ is a private build dependency of Config and is compiled into the library, so the application does not need to
+include or link toml++ directly, and it does not conflict with a toml++ the application uses itself.
 
-### 无异常构建
+### Builds without exceptions
 
 ```bash
 cmake -S . -B build/no-exceptions \
   -DNOVAINFRA_NO_EXCEPTIONS=ON \
-  -DMODULES_CONFIG_ENABLE=ON
+  -DNOVAINFRA_ENABLE_CONFIG=ON
 cmake --build build/no-exceptions --target novainfra_config
 ```
 
-Config 的加载、校验、读取和重载错误通过 `Result` 返回，不依赖异常。应用应检查 `load()`、`reload()`、
-`startWatching()` 和 `Snapshot::get<T>()` 的返回值。
+Config reports load, validation, read and reload errors through `Result` and does not rely on exceptions. Applications should check the return values of `load()`, `reload()`,
+`startWatching()` and `Snapshot::get<T>()`.
 
-## 使用建议和当前限制
+## Recommendations and current limitations
 
-生产环境建议：
+For production:
 
-- 对网络端口、超时、线程数等资源字段设置范围约束。
-- 对密码、令牌等凭据使用敏感字段标记，不把 `dump(false)` 写入普通日志。
-- 把环境差异放入环境变量或单独的 TOML 覆盖文件。
-- 把必须存在的配置声明为 `required<T>()`，避免运行到业务深处才发现缺少配置。
-- 热加载只用于可以安全重新应用的配置；不可动态变更的字段应由应用拒绝或触发重启。
+- Set range constraints on resource fields such as network ports, timeouts and thread counts.
+- Mark credentials such as passwords and tokens as secret fields, and do not write `dump(false)` to ordinary logs.
+- Put environment-specific differences in environment variables or a separate TOML override file.
+- Declare configuration that must exist with `required<T>()` so a missing value is not discovered deep inside business code.
+- Use hot reload only for configuration that can be reapplied safely; the application should reject changes to fields that cannot change at runtime, or trigger a restart.
 
-当前版本不包含：
+The current version does not include:
 
-- JSON、YAML、INI 文件源。
-- 远程配置中心或 Etcd、Consul 集成。
-- 配置文件写回和安全持久化。
-- 加密存储和密钥轮换。
-- C++ 反射式自动绑定。
-- 多进程之间的配置变更协调。
+- JSON, YAML or INI file sources.
+- A remote configuration center or Etcd/Consul integration.
+- Writing configuration files back or secure persistence.
+- Encrypted storage and key rotation.
+- Reflection-based automatic binding for C++.
+- Coordination of configuration changes across processes.
 
-## 工具和基准
+## Tools and benchmarks
 
-`NOVAINFRA_CONFIG_BUILD_TOOLS=ON` 构建模板生成器和校验器；它们内置 webserver、database-service 示例 Schema，应用需替换为自身 Schema。全注释模板用于填写，必填项未启用时不能通过校验。
+`NOVAINFRA_CONFIG_BUILD_TOOLS=ON` builds the template generator and the validator. Both tools contain built-in webserver and database-service example Schemas; applications need to replace them with their own Schema. The fully commented template is meant to be filled in by the user, and it fails validation while required keys are still commented out.
 
-`NOVAINFRA_CONFIG_BUILD_BENCHMARKS=ON` 构建 `novainfra_config_benchmarks`，兼容旧开关 `BUILD_BENCHMARKS`。基准覆盖完整配置加载、快照取得、缓存快照查询、重载及多线程读取；任何场景失败返回非零。逐次测量输出 P50/P95/P99，计时开销包含在结果内。
+`NOVAINFRA_CONFIG_BUILD_BENCHMARKS=ON` builds `novainfra_config_benchmarks`; `NOVAINFRA_BUILD_BENCHMARKS=ON` also enables it (the old `BUILD_BENCHMARKS` switch is mapped to it with a deprecation warning). The benchmarks cover a full configuration load, obtaining a snapshot, queries on a cached snapshot, reload and multi-threaded reads, and exit with a non-zero status if any scenario fails. Per-iteration measurements report P50/P95/P99, and the timing overhead is included in the results.

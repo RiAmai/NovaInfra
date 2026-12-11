@@ -1,61 +1,77 @@
-# NovaInfra StateMachine 模块文档
+# NovaInfra StateMachine Module
 
-`NovaInfra::StateMachine` 使用 Boost.SML 提供 typed event、编译期转移表、层级状态、正交区域、历史状态、事件延迟和终止状态。NovaInfra 额外提供 `StateMachineRuntime`，把事件通过有界 FIFO 队列交给外部 executor 串行处理。Runtime 不拥有传入的状态机对象，调用方必须保证状态机的生命周期长于 Runtime。
+**English** | [简体中文](state_machine.zh-CN.md)
 
-状态机本身不创建线程。单线程场景直接调用 `process_event()`；跨线程或异步 I/O 场景使用 `StateMachineRuntime::post()`。
+`NovaInfra::StateMachine` is based on Boost.SML and supports typed events, compile-time transition tables, hierarchical states, orthogonal regions, history states, deferred events and terminate states. NovaInfra adds `StateMachineRuntime`: events go into a bounded FIFO queue first and are then processed one at a time by an external executor. The Runtime does not own the state machine object passed to it; the caller must make sure the state machine outlives the Runtime.
 
-## 模块架构
+The state machine itself creates no threads. In single-threaded code, call `process_event()` directly; across threads or with asynchronous I/O, use `StateMachineRuntime::post()`.
+
+## Module architecture
 
 ```mermaid
 flowchart LR
     Event[Typed event]
     Runtime[StateMachineRuntime]
-    Queue[有界 FIFO 队列]
-    Executor[外部 Executor]
-    Drain[唯一 drain 任务]
+    Queue[Bounded FIFO queue]
+    Executor[External executor]
+    Drain[Single drain task]
     Machine[Boost.SML StateMachine]
     Callbacks[guard / action / entry / exit]
-    Observe[ProcessReport / 错误回调]
+    Observe[ProcessReport / error callbacks]
 
     Event --> Runtime --> Queue
     Queue --> Drain
-    Runtime -.可选调度.-> Executor --> Drain
+    Runtime -.optional scheduling.-> Executor --> Drain
     Drain --> Machine --> Callbacks
     Machine --> Observe
 ```
 
-### 组件职责与数据流
+### Component responsibilities and data flow
 
-`StateMachine<Definition, Policies...>` 是 Boost.SML 的统一别名。Definition 返回编译期转移表，事件、
-状态、guard 和 action 都以 C++ 类型表达；依赖对象通过构造状态机时注入。状态机本体只负责当前状态
-和转移执行，不拥有线程或异步队列。
+`StateMachine<Definition, Policies...>` is the common alias for a Boost.SML state machine. Definition
+returns a compile-time transition table. Events, states, guards and actions are all expressed as C++
+types, and dependencies are injected when the state machine is constructed. The state machine only
+tracks the current state and runs transitions; it owns no thread or async queue.
 
-`StateMachineRuntime` 不拥有 Machine，只保存其引用和事件任务。`post()` 将事件值移动到类型擦除任务中，
-放入有界 FIFO；配置了 executor 时只提交一个 drain 任务，drain 过程中串行调用 `process_event()`，因此
-同一台状态机不会并发处理事件。没有 executor 时由 `poll()` 在调用线程执行同一套 drain 逻辑。
+`StateMachineRuntime` does not own the Machine; it keeps only a reference to it and the event tasks.
+`post()` moves the event value into a type-erased task and puts it in the bounded FIFO. With an executor
+configured, only one drain task is submitted at a time, and it calls `process_event()` serially, so one
+state machine never processes events concurrently. A drain task processes at most `maxDrainBatch`
+(default 64) events in a row and then hands the queue to a new executor task to give up the worker; if
+the executor rejects the handoff, the current task keeps draining. Without an executor, `poll()` runs
+the same drain logic on the calling thread (not limited by `maxDrainBatch`; use `poll(maxEvents)` to
+bound it).
 
-### 并发、生命周期与失败处理
+### Concurrency, lifecycle and failure handling
 
-Runtime 状态依次受 `RUNNING`、`STOPPING`、`STOPPED` 和 `FAILED` 控制。队列满时支持 BLOCK、REJECT 和
-DROP_NEWEST；executor 拒绝 drain 任务会记录失败并停止接收事件。`shutdown(DRAIN)` 处理已经接受的事件，
-`shutdown(DISCARD)` 清除未开始事件，`waitIdle()` 等待队列和 drain 任务结束。`shutdown()` 本身不等待执行中的事件。
+The Runtime's lifecycle states are `RUNNING`, `STOPPING`, `STOPPED` and `FAILED`. When the queue is full
+the policy can be BLOCK (wait at most `blockTimeout` and return `TIMEOUT` when it expires), REJECT (the
+default) or DROP_NEWEST. When the executor rejects a drain task, the event of that `post()` is not
+accepted and `EXECUTOR_REJECTED` is returned, while the Runtime stays RUNNING; events accepted earlier
+stay queued and are rescheduled by the next `post()`, `waitIdle()` or `shutdown(DRAIN)`.
+`shutdown(DRAIN)` processes accepted events, `shutdown(DISCARD)` clears events that have not started, and
+`waitIdle()` waits for the queue and the drain task to finish. `shutdown()` itself does not wait for
+events that are running.
 
-析构会丢弃待处理事件并等待正在运行的 drain 结束，再返回给调用方；尚未开始的 executor 闭包之后执行也不会访问 Machine。不能在本 Runtime 的事件或观察回调中析构 Runtime，否则调用 `std::terminate()`。无 executor 时，DRAIN 后需要继续 `poll()`，有剩余事件时状态保持 STOPPING。事件可以是只能移动的类型；队列清理时的载荷析构在锁外执行。
+The destructor discards pending events and returns only after a running drain has finished; executor closures that have not started yet and run later do not touch the Machine either. Destroying the Runtime from one of its own event callbacks or observer callbacks calls `std::terminate()`. Without an executor, keep calling `poll()` after DRAIN; the state stays STOPPING while events remain in the queue. Events may be move-only types, and payloads are destroyed outside the lock when the queue is cleared.
 
-guard、action、entry 或 exit 回调抛出异常时，Runtime 调用 `onError`、清空剩余队列并进入 FAILED；未匹配
-事件通过 `onUnhandledEvent` 观察，处理结果通过 `onProcessed` 观察。回调异常会被隔离，不传播到 executor。
+When a guard, action, entry or exit callback throws, the Runtime calls `onError`, clears the rest of the
+queue and enters FAILED. Unmatched events can be observed through `onUnhandledEvent`, and processing
+results through `onProcessed`. Callback exceptions are caught inside the Runtime and do not propagate to
+the executor.
 
-### 依赖边界
+### Dependency boundaries
 
-StateMachine 依赖 `NovaInfra::Core` 和 vendored Boost.SML，Runtime 的线程调度完全由调用方注入。它可以接入
-`NovaInfra::ThreadPool` 或其他 executor，但不直接依赖这些模块，也不创建自己的 worker。
+StateMachine depends on `NovaInfra::Core` and the vendored Boost.SML; the caller injects all thread
+scheduling for the Runtime. It can be connected to `NovaInfra::ThreadPool` or another executor, but does
+not depend on them directly and creates no workers of its own.
 
-## 快速开始
+## Quick start
 
-状态和事件使用类型表示，事件数据直接放在事件对象中，不使用 `std::any`：
+States and events are types, and event data lives directly in the event object instead of `std::any`:
 
 ```cpp
-#include <state_machine/state_machine.h>
+#include <novainfra/state_machine/state_machine.h>
 #include <cassert>
 #include <string>
 
@@ -83,7 +99,7 @@ machine.process_event(ConnectedReply{"sensor-01"});
 assert(machine.is(novainfra::statemachine::state<Connected>));
 ```
 
-action 和 guard 可以通过依赖注入获得业务对象：
+Actions and guards can receive business objects through dependency injection:
 
 ```cpp
 struct Metrics { void connected() {} };
@@ -102,14 +118,14 @@ Metrics metrics;
 novainfra::statemachine::StateMachine<Definition> machine{metrics};
 ```
 
-`process_event()` 返回 `true` 表示事件被当前状态图处理，返回 `false` 表示没有匹配的转移。状态机由构造函数进入初始状态；初始状态使用转移表中的 `*state<T>` 标记。
+`process_event()` returns `true` if the current state chart handled the event and `false` if no transition matched. The state machine enters its initial state on construction; the initial state is marked with `*state<T>` in the transition table.
 
-## 异步运行时
+## Asynchronous runtime
 
-Runtime 允许多个线程安全地投递事件，但一台状态机始终只有一个 drain 任务执行：
+Several threads can post events to the Runtime safely, but only one drain task runs for a state machine at any time:
 
 ```cpp
-#include <state_machine/runtime.h>
+#include <novainfra/state_machine/runtime.h>
 
 novainfra::statemachine::RuntimeOptions options;
 options.capacity = 256;
@@ -125,19 +141,23 @@ runtime.shutdown(novainfra::statemachine::ShutdownMode::DRAIN);
 runtime.waitIdle();
 ```
 
-`shutdown(DRAIN)` 会停止接收新事件并保留已接受事件；它本身不等待外部 executor 完成，应用应随后调用
-`waitIdle()` 等待排空结束。没有 executor 时，`shutdown(DRAIN)` 同样只改变生命周期状态，必须由调用方继续调用
-`poll()` 处理队列。使用外部 executor 时，executor 的生命周期必须覆盖 `shutdown(DRAIN)` 和 `waitIdle()` 的整个过程。
+`shutdown(DRAIN)` stops accepting new events and keeps the accepted ones. It does not wait for the
+external executor to finish, so the application should call `waitIdle()` afterwards to wait for the
+queue to drain. `waitIdle()` returns `false` if events remain in the queue but the executor rejected the
+resubmitted drain task; in that case `shutdown(DRAIN)` drops those events and counts them as dropped. Without an executor, `shutdown(DRAIN)` likewise only changes the lifecycle state, and the caller must keep calling
+`poll()` to process the queue. With an external executor, the executor must live through the whole of `shutdown(DRAIN)` and `waitIdle()`.
 
-没有线程池时可以省略 executor，然后调用 `poll()` 驱动队列。无参数的 `poll()` 会处理到队列暂时为空；`poll(maxEvents)` 会限制本次最多处理的事件数量。多个线程可以安全调用 `poll()`，Runtime 会串行驱动状态机。若生产者持续投递事件，应使用有上限的 `poll(maxEvents)`，避免一次调用长期不返回。`post()` 返回 `ACCEPTED`、`QUEUE_FULL`、`DROPPED`、`STOPPED` 或 `EXECUTOR_REJECTED`。队列满策略支持 `BLOCK`、`REJECT` 和 `DROP_NEWEST`；状态机回调中再次 `post()` 只会排队，当前事件完成后才会执行。
+Without a thread pool you can leave the executor unset and drive the queue with `poll()`. `poll()` without arguments processes events until the queue is momentarily empty, and `poll(maxEvents)` caps the number of events handled in one call. Several threads can call `poll()` safely; the Runtime drives the state machine serially. If producers keep posting events, use the bounded `poll(maxEvents)` so that a single call does not take a long time to return.
 
-Runtime 捕获事件处理期间 guard/action/entry/exit 回调抛出的异常，调用 `onError`，清空剩余事件并进入 `FAILED`，不会把异常泄漏到线程池 worker。初始状态 entry 在状态机构造时执行，构造阶段异常由调用方处理。`onUnhandledEvent` 可记录未匹配事件，`onProcessed` 可收集处理结果和指标。
+`post()` returns `ACCEPTED`, `QUEUE_FULL`, `DROPPED`, `STOPPED`, `TIMEOUT` or `EXECUTOR_REJECTED`; only `ACCEPTED` means the event was accepted. The queue-full policies are `BLOCK`, `REJECT` and `DROP_NEWEST`. Calling `post()` again from a state machine callback only queues the event, which runs after the current event has been processed.
 
-## 高级状态图
+The Runtime catches exceptions thrown by guard/action/entry/exit callbacks while an event is processed, calls `onError`, clears the remaining events and enters `FAILED`; the exception does not leak into the thread pool worker. The initial state's entry runs when the state machine is constructed, and exceptions during construction are the caller's to handle. Use `onUnhandledEvent` to record unmatched events and `onProcessed` to collect processing results and metrics.
 
-Boost.SML 的层级状态、正交区域、历史状态、`process<>`、`defer<>`、`X` 终止状态和 `thread_safe<>` policy 均通过 `novainfra::statemachine` 重新导出。复杂状态图应优先使用层级和正交区域，避免把多个互相依赖的流程压缩到一个巨型扁平枚举中。
+## Advanced state charts
 
-## 构建与测试
+Boost.SML hierarchical states, orthogonal regions, history states, `process<>`, `defer<>`, the `X` terminate state and the `thread_safe<>` policy are all available through `novainfra::statemachine`. Organize complex state charts with hierarchical states and orthogonal regions rather than packing several interdependent flows into one large flat enum.
+
+## Build and test
 
 ```bash
 cmake --preset linux-ninja-debug

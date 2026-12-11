@@ -2,7 +2,7 @@
 #include <thread>
 #include <vector>
 #include <set>
-#include <core/singleton.h>
+#include <novainfra/core/singleton.h>
 
 // Test singleton class
 class TestSingleton : public Singleton<TestSingleton>

@@ -1,5 +1,5 @@
-#include <sqlite_pool/statement.h>
-#include <sqlite_pool/sqlite_error.h>
+#include <novainfra/sqlite_pool/statement.h>
+#include <novainfra/sqlite_pool/sqlite_error.h>
 
 #include <array>
 #include <charconv>

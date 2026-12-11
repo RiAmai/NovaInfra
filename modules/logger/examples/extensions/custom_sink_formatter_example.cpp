@@ -1,5 +1,5 @@
-#include <logger/sinks/base_sink.h>
-#include <logger/logger.h>
+#include <novainfra/logger/sinks/base_sink.h>
+#include <novainfra/logger/logger.h>
 
 #include <fmt/format.h>
 
@@ -19,19 +19,19 @@ namespace {
 std::string_view levelName(novainfra_log::Level level)
 {
     switch (level) {
-        case novainfra_log::Level::TRACE:
+        case novainfra_log::Level::Trace:
             return "TRACE";
-        case novainfra_log::Level::DEBUG:
+        case novainfra_log::Level::Debug:
             return "DEBUG";
-        case novainfra_log::Level::INFO:
+        case novainfra_log::Level::Info:
             return "INFO";
-        case novainfra_log::Level::WARN:
+        case novainfra_log::Level::Warn:
             return "WARN";
-        case novainfra_log::Level::ERROR:
+        case novainfra_log::Level::Error:
             return "ERROR";
-        case novainfra_log::Level::CRITICAL:
+        case novainfra_log::Level::Critical:
             return "CRITICAL";
-        case novainfra_log::Level::OFF:
+        case novainfra_log::Level::Off:
             return "OFF";
     }
     return "UNKNOWN";
@@ -81,7 +81,7 @@ int main()
 {
     auto allMessages = std::make_shared<MemorySink>();
     auto warningsOnly = std::make_shared<MemorySink>();
-    warningsOnly->setLevel(novainfra_log::Level::WARN);
+    warningsOnly->setLevel(novainfra_log::Level::Warn);
 
     novainfra_log::Logger logger("CustomExtension",
                                  novainfra::log::sinks::SinkInitList{allMessages, warningsOnly});

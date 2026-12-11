@@ -1,9 +1,9 @@
-#include <logger/factories/async_factory.h>
-#include <logger/async/async_logger.h>
-#include <logger/sinks/base_sink.h>
-#include <logger/factories/synchronous_factory.h>
-#include <logger/log.h>
-#include <logger/formatters/pattern_formatter.h>
+#include <novainfra/logger/factories/async_factory.h>
+#include <novainfra/logger/async/async_logger.h>
+#include <novainfra/logger/sinks/base_sink.h>
+#include <novainfra/logger/factories/synchronous_factory.h>
+#include <novainfra/logger/log.h>
+#include <novainfra/logger/formatters/pattern_formatter.h>
 
 #include <gtest/gtest.h>
 
@@ -144,8 +144,8 @@ TEST_F(Registry, DefaultLoggerIsAlwaysAvailableAndCannotBeDropped)
     auto initial = novainfra::log::defaultLogger();
     ASSERT_NE(initial, nullptr);
     EXPECT_EQ(initial->name(), "");
-    EXPECT_EQ(initial->level(), novainfra::log::Level::INFO);
-    EXPECT_EQ(initial->flushLevel(), novainfra::log::Level::OFF);
+    EXPECT_EQ(initial->level(), novainfra::log::Level::Info);
+    EXPECT_EQ(initial->flushLevel(), novainfra::log::Level::Off);
     EXPECT_EQ(novainfra::log::findLogger(""), initial);
 
     EXPECT_THROW(novainfra::log::setDefaultLogger(nullptr), std::invalid_argument);
@@ -192,13 +192,13 @@ TEST_F(Registry, ReplacingTheDefaultNameKeepsDefaultAndNamedLookupConsistent)
 TEST_F(Registry, GlobalConfigurationAppliesToEveryEntryPath)
 {
     auto &registry = novainfra::log::Registry::instance();
-    const auto globalLevel = novainfra::log::Level::WARN;
+    const auto globalLevel = novainfra::log::Level::Warn;
     registry.setLevels(
         {
-            {"special", novainfra::log::Level::DEBUG}
+            {"special", novainfra::log::Level::Debug}
     },
         &globalLevel);
-    registry.setFlushLevel(novainfra::log::Level::ERROR);
+    registry.setFlushLevel(novainfra::log::Level::Error);
     registry.setFormatter(std::make_unique<novainfra::log::formatters::PatternFormatter>("%v"));
     registry.enableBacktrace(4);
 
@@ -213,11 +213,11 @@ TEST_F(Registry, GlobalConfigurationAppliesToEveryEntryPath)
     auto newDefault = std::make_shared<novainfra::log::Logger>("configured-default", defaultSink);
     registry.setDefaultLogger(newDefault);
 
-    EXPECT_EQ(registered->level(), novainfra::log::Level::DEBUG);
-    EXPECT_EQ(registered->flushLevel(), novainfra::log::Level::ERROR);
+    EXPECT_EQ(registered->level(), novainfra::log::Level::Debug);
+    EXPECT_EQ(registered->flushLevel(), novainfra::log::Level::Error);
     EXPECT_TRUE(registered->shouldBacktrace());
-    EXPECT_EQ(newDefault->level(), novainfra::log::Level::WARN);
-    EXPECT_EQ(newDefault->flushLevel(), novainfra::log::Level::ERROR);
+    EXPECT_EQ(newDefault->level(), novainfra::log::Level::Warn);
+    EXPECT_EQ(newDefault->flushLevel(), novainfra::log::Level::Error);
     EXPECT_TRUE(newDefault->shouldBacktrace());
 
     registered->info("configured");
@@ -231,7 +231,7 @@ TEST_F(Registry, GlobalConfigurationAppliesToEveryEntryPath)
     registry.setAutoRegistration(false);
     auto initialized = std::make_shared<novainfra::log::Logger>("initialized");
     registry.initLogger(initialized);
-    EXPECT_EQ(initialized->level(), novainfra::log::Level::WARN);
+    EXPECT_EQ(initialized->level(), novainfra::log::Level::Warn);
     EXPECT_TRUE(initialized->shouldBacktrace());
     EXPECT_EQ(registry.findLogger("initialized"), nullptr);
 }
@@ -262,7 +262,7 @@ TEST_F(Registry, GlobalBacktraceControlsExistingAndFutureLoggers)
 
 TEST_F(Registry, GlobalDumpBacktraceOnlyDumpsTheDefaultLogger)
 {
-    novainfra::log::setLevel(novainfra::log::Level::ERROR);
+    novainfra::log::setLevel(novainfra::log::Level::Error);
     novainfra::log::setPattern("%v");
 
     auto defaultSink = std::make_shared<ThreadSafeRecordingSink>();
@@ -339,8 +339,8 @@ TEST_F(Registry, DropAndShutdownPreserveTheirDocumentedOwnershipRules)
     EXPECT_EQ(novainfra::log::findLogger("other"), nullptr);
     EXPECT_EQ(novainfra::log::findLogger(""), nullptr);
 
-    novainfra::log::setLevel(novainfra::log::Level::TRACE);
-    novainfra::log::setFlushLevel(novainfra::log::Level::WARN);
+    novainfra::log::setLevel(novainfra::log::Level::Trace);
+    novainfra::log::setFlushLevel(novainfra::log::Level::Warn);
     novainfra::log::enableBacktrace(8);
     novainfra::log::setAutoRegistration(false);
     novainfra::log::setWorker(std::make_shared<novainfra::log::async::AsyncLogThreadPool>(8, 1));
@@ -350,8 +350,8 @@ TEST_F(Registry, DropAndShutdownPreserveTheirDocumentedOwnershipRules)
     ASSERT_NE(resetDefault, nullptr);
     EXPECT_NE(resetDefault, current);
     EXPECT_EQ(resetDefault->name(), "");
-    EXPECT_EQ(resetDefault->level(), novainfra::log::Level::INFO);
-    EXPECT_EQ(resetDefault->flushLevel(), novainfra::log::Level::OFF);
+    EXPECT_EQ(resetDefault->level(), novainfra::log::Level::Info);
+    EXPECT_EQ(resetDefault->flushLevel(), novainfra::log::Level::Off);
     EXPECT_FALSE(resetDefault->shouldBacktrace());
     EXPECT_EQ(novainfra::log::worker(), nullptr);
 
@@ -374,7 +374,7 @@ TEST_F(Registry, AsyncFactoryRequiresAConfiguredWorkerBeforeConstructingTheSink)
 
 TEST_F(Registry, AsyncFactoryUsesRegistryWorkerConfigurationAndRegistration)
 {
-    novainfra::log::setLevel(novainfra::log::Level::TRACE);
+    novainfra::log::setLevel(novainfra::log::Level::Trace);
     novainfra::log::setPattern("%v");
     novainfra::log::setWorker(std::make_shared<novainfra::log::async::AsyncLogThreadPool>(8, 1));
 
@@ -384,7 +384,7 @@ TEST_F(Registry, AsyncFactoryUsesRegistryWorkerConfigurationAndRegistration)
 
     ASSERT_NE(asyncLogger, nullptr);
     EXPECT_EQ(novainfra::log::findLogger("async-factory"), logger);
-    EXPECT_EQ(logger->level(), novainfra::log::Level::TRACE);
+    EXPECT_EQ(logger->level(), novainfra::log::Level::Trace);
 
     logger->debug("factory {}", "message");
     novainfra::log::shutdown();
@@ -399,7 +399,7 @@ TEST_F(Registry, AsyncFactoryUsesRegistryWorkerConfigurationAndRegistration)
 
 TEST_F(Registry, GlobalFunctionsAndMacrosUseTheCurrentDefaultSnapshot)
 {
-    novainfra::log::setLevel(novainfra::log::Level::TRACE);
+    novainfra::log::setLevel(novainfra::log::Level::Trace);
     novainfra::log::setPattern("%v");
     auto sink = std::make_shared<ThreadSafeRecordingSink>();
     auto logger = std::make_shared<novainfra::log::Logger>("global", sink);
@@ -465,7 +465,7 @@ TEST_F(Registry, ShutdownJoinsWorkerWithoutHoldingRegistryMutex)
 
 TEST_F(Registry, ConcurrentDefaultReplacementAndGlobalLoggingKeepEveryCallAlive)
 {
-    novainfra::log::setLevel(novainfra::log::Level::INFO);
+    novainfra::log::setLevel(novainfra::log::Level::Info);
     auto firstSink = std::make_shared<ThreadSafeRecordingSink>();
     auto secondSink = std::make_shared<ThreadSafeRecordingSink>();
     auto first = std::make_shared<novainfra::log::Logger>("concurrent-default", firstSink);
@@ -564,7 +564,7 @@ TEST_F(Registry, RetiredLoggerDestructorsMayReenterWriteOperations)
 TEST_F(Registry, RetiredErrorHandlerCaptureMayReenterWriteOperations)
 {
     struct ReentrantCapture {
-        explicit ReentrantCapture(bool &destroyed) : destroyed(destroyed) {}
+        explicit ReentrantCapture(bool &destroyedFlag) : destroyed(destroyedFlag) {}
         ~ReentrantCapture()
         {
             novainfra::log::setAutoRegistration(true);
@@ -605,6 +605,54 @@ TEST_F(Registry, RetiredRegistryFormatterMayReenterWriteOperations)
     novainfra::log::setFormatter(std::make_unique<ReentrantFormatter>(destroyed));
     novainfra::log::setFormatter(std::make_unique<novainfra::log::formatters::PatternFormatter>());
     EXPECT_TRUE(destroyed);
+}
+
+
+TEST_F(Registry, FilteredDefaultLoggerCallsDoNotEvaluateArguments)
+{
+    novainfra::log::setLevel(novainfra::log::Level::Warn);
+    int evaluated = 0;
+    const auto expensive = [&evaluated] {
+        ++evaluated;
+        return 42;
+    };
+    NOVAINFRA_LOG_INFO("value {}", expensive());
+    NOVAINFRA_LOG_DEBUG("value {}", expensive());
+    EXPECT_EQ(evaluated, 0);
+    NOVAINFRA_LOG_WARN("value {}", expensive());
+    EXPECT_EQ(evaluated, 1);
+}
+
+TEST_F(Registry, LevelGateFollowsTheDefaultLoggerAndBacktrace)
+{
+    using novainfra::log::Level;
+    using novainfra::log::detail::defaultLoggerMayLog;
+    novainfra::log::setLevel(Level::Error);
+    EXPECT_FALSE(defaultLoggerMayLog(Level::Warn));
+    EXPECT_TRUE(defaultLoggerMayLog(Level::Error));
+
+    // Changing the default logger directly updates the gate too.
+    novainfra::log::defaultLogger()->setLevel(Level::Debug);
+    EXPECT_TRUE(defaultLoggerMayLog(Level::Debug));
+    EXPECT_FALSE(defaultLoggerMayLog(Level::Trace));
+
+    // Backtrace records every level, so the gate must open.
+    novainfra::log::enableBacktrace(4);
+    EXPECT_TRUE(defaultLoggerMayLog(Level::Trace));
+    novainfra::log::disableBacktrace();
+    EXPECT_FALSE(defaultLoggerMayLog(Level::Trace));
+
+    // A new default logger brings its own level; the old one no longer matters.
+    auto sink = std::make_shared<ThreadSafeRecordingSink>();
+    auto replacement = std::make_shared<novainfra::log::Logger>("replacement", sink);
+    auto previous = novainfra::log::defaultLogger();
+    novainfra::log::setDefaultLogger(replacement);
+    replacement->setLevel(Level::Critical);
+    EXPECT_FALSE(defaultLoggerMayLog(Level::Error));
+    previous->setLevel(Level::Trace);
+    EXPECT_FALSE(defaultLoggerMayLog(Level::Error));
+    EXPECT_TRUE(defaultLoggerMayLog(Level::Critical));
+    EXPECT_FALSE(defaultLoggerMayLog(Level::Off));
 }
 
 }  // namespace

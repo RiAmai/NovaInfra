@@ -1,10 +1,10 @@
-#include <logger/factories/async_factory.h>
-#include <logger/sinks/basic_file_sink.h>
-#include <logger/sinks/callback_sink.h>
-#include <logger/logger.h>
-#include <logger/log.h>
-#include <logger/sinks/rotating_file_sink.h>
-#include <core/os_utils.h>
+#include <novainfra/logger/factories/async_factory.h>
+#include <novainfra/logger/sinks/basic_file_sink.h>
+#include <novainfra/logger/sinks/callback_sink.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/log.h>
+#include <novainfra/logger/sinks/rotating_file_sink.h>
+#include <novainfra/core/os_utils.h>
 
 #include <fstream>
 #include <memory>

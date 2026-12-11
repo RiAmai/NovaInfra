@@ -1,6 +1,6 @@
-#include <logger/logger.h>
-#include <logger/sinks/rotating_file_sink.h>
-#include <core/os_utils.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/sinks/rotating_file_sink.h>
+#include <novainfra/core/os_utils.h>
 
 #include <filesystem>
 #include <iostream>

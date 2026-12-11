@@ -1,11 +1,14 @@
-#include <state_machine/runtime.h>
-#include <state_machine/state_machine.h>
+#include <novainfra/state_machine/runtime.h>
+#include <novainfra/state_machine/state_machine.h>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <deque>
+#include <functional>
+#include <mutex>
 #include <future>
 #include <stdexcept>
 #include <thread>
@@ -234,10 +237,11 @@ TEST(StateMachineRuntime, ExecutorRejectionIsCounted)
 
     EXPECT_EQ(runtime.post(Start{}), novainfra::statemachine::PostStatus::EXECUTOR_REJECTED);
     const auto stats = runtime.stats();
-    EXPECT_EQ(stats.status, novainfra::statemachine::RuntimeStatus::FAILED);
+    // A rejected event is simply not accepted; the runtime stays usable.
+    EXPECT_EQ(stats.status, novainfra::statemachine::RuntimeStatus::RUNNING);
     EXPECT_EQ(stats.executorFailures, 1U);
-    EXPECT_EQ(stats.accepted, 1U);
-    EXPECT_EQ(stats.dropped, 1U);
+    EXPECT_EQ(stats.accepted, 0U);
+    EXPECT_EQ(stats.dropped, 0U);
     EXPECT_EQ(stats.queued, 0U);
 }
 
@@ -257,10 +261,11 @@ TEST(StateMachineRuntime, ExecutorExceptionIsCounted)
 
     EXPECT_EQ(runtime.post(Start{}), novainfra::statemachine::PostStatus::EXECUTOR_REJECTED);
     const auto stats = runtime.stats();
-    EXPECT_EQ(stats.status, novainfra::statemachine::RuntimeStatus::FAILED);
+    // A rejected event is simply not accepted; the runtime stays usable.
+    EXPECT_EQ(stats.status, novainfra::statemachine::RuntimeStatus::RUNNING);
     EXPECT_EQ(stats.executorFailures, 1U);
-    EXPECT_EQ(stats.accepted, 1U);
-    EXPECT_EQ(stats.dropped, 1U);
+    EXPECT_EQ(stats.accepted, 0U);
+    EXPECT_EQ(stats.dropped, 0U);
     EXPECT_EQ(stats.queued, 0U);
     EXPECT_TRUE(error != nullptr);
 }
@@ -390,4 +395,272 @@ TEST(StateMachineRuntime, DestructionFromOwnPollCallbackFailsFast)
             runtime->poll();
         },
         "");
+}
+
+namespace {
+using novainfra::statemachine::EventTask;
+using novainfra::statemachine::PostStatus;
+using novainfra::statemachine::QueueFullPolicy;
+using novainfra::statemachine::RuntimeOptions;
+using novainfra::statemachine::RuntimeStatus;
+using novainfra::statemachine::ShutdownMode;
+using novainfra::statemachine::StateMachineRuntime;
+
+struct RecordingMachine {
+    std::vector<int> values;
+    std::function<void(int)> action;
+    bool process_event(int value)
+    {
+        values.push_back(value);
+        if (action) {
+            action(value);
+        }
+        return true;
+    }
+    void flush_queue() {}
+};
+
+// Executor that stores tasks for the test to run; `accept` decides whether
+// calls are accepted and `duringCall` runs once inside the next call.
+struct ManualExecutor {
+    std::mutex mutex;
+    std::deque<EventTask> tasks;
+    bool accept = true;
+    std::function<void()> duringCall;
+
+    RuntimeOptions options()
+    {
+        RuntimeOptions result;
+        result.executor = [this](EventTask task) {
+            std::function<void()> hook;
+            std::swap(hook, duringCall);
+            if (hook) {
+                hook();
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            if (!accept) {
+                return false;
+            }
+            tasks.push_back(std::move(task));
+            return true;
+        };
+        return result;
+    }
+    void setAccept(bool value)
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        accept = value;
+    }
+    std::size_t size()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return tasks.size();
+    }
+    bool runOne()
+    {
+        EventTask task;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (tasks.empty()) {
+                return false;
+            }
+            task = std::move(tasks.front());
+            tasks.pop_front();
+        }
+        task();
+        return true;
+    }
+    void runAll()
+    {
+        while (runOne()) {
+        }
+    }
+};
+}  // namespace
+
+TEST(StateMachineRuntime, RejectionKeepsEventsAcceptedMeanwhileAndRetriesOnNextPost)
+{
+    RecordingMachine machine;
+    ManualExecutor executor;
+    StateMachineRuntime<RecordingMachine> runtime(machine, executor.options());
+    // While post(1) is being rejected, another producer's post(2) is accepted.
+    executor.accept = false;
+    executor.duringCall = [&] { EXPECT_EQ(runtime.post(2), PostStatus::ACCEPTED); };
+    EXPECT_EQ(runtime.post(1), PostStatus::EXECUTOR_REJECTED);
+    const auto stats = runtime.stats();
+    EXPECT_EQ(stats.status, RuntimeStatus::RUNNING);
+    EXPECT_EQ(stats.queued, 1U);
+    EXPECT_EQ(stats.accepted, 1U);
+    EXPECT_EQ(stats.dropped, 0U);
+
+    executor.setAccept(true);
+    EXPECT_EQ(runtime.post(3), PostStatus::ACCEPTED);
+    ASSERT_EQ(executor.size(), 1U);
+    executor.runAll();
+    EXPECT_EQ(machine.values, (std::vector<int>{2, 3}));
+    EXPECT_EQ(runtime.stats().processed, 2U);
+}
+
+TEST(StateMachineRuntime, WaitIdleReschedulesStrandedEvents)
+{
+    RecordingMachine machine;
+    ManualExecutor executor;
+    StateMachineRuntime<RecordingMachine> runtime(machine, executor.options());
+    executor.accept = false;
+    executor.duringCall = [&] { runtime.post(7); };
+    EXPECT_EQ(runtime.post(1), PostStatus::EXECUTOR_REJECTED);
+
+    // Still rejecting: waitIdle() reports that the queue cannot drain.
+    EXPECT_FALSE(runtime.waitIdle());
+    EXPECT_EQ(runtime.stats().queued, 1U);
+
+    executor.setAccept(true);
+    auto waiter = std::async(std::launch::async, [&] { return runtime.waitIdle(); });
+    while (executor.size() == 0) {
+        std::this_thread::yield();
+    }
+    executor.runAll();
+    EXPECT_TRUE(waiter.get());
+    EXPECT_EQ(machine.values, (std::vector<int>{7}));
+}
+
+TEST(StateMachineRuntime, DrainShutdownDropsStrandedEventsWhenExecutorStillRejects)
+{
+    RecordingMachine machine;
+    ManualExecutor executor;
+    StateMachineRuntime<RecordingMachine> runtime(machine, executor.options());
+    executor.accept = false;
+    executor.duringCall = [&] { runtime.post(7); };
+    EXPECT_EQ(runtime.post(1), PostStatus::EXECUTOR_REJECTED);
+    runtime.shutdown(ShutdownMode::DRAIN);
+    EXPECT_TRUE(runtime.waitIdle());
+    const auto stats = runtime.stats();
+    EXPECT_EQ(stats.status, RuntimeStatus::STOPPED);
+    EXPECT_EQ(stats.dropped, 1U);
+    EXPECT_EQ(stats.queued, 0U);
+    EXPECT_TRUE(machine.values.empty());
+}
+
+TEST(StateMachineRuntime, DrainShutdownReschedulesStrandedEvents)
+{
+    RecordingMachine machine;
+    ManualExecutor executor;
+    StateMachineRuntime<RecordingMachine> runtime(machine, executor.options());
+    executor.accept = false;
+    executor.duringCall = [&] { runtime.post(7); };
+    EXPECT_EQ(runtime.post(1), PostStatus::EXECUTOR_REJECTED);
+    executor.setAccept(true);
+    runtime.shutdown(ShutdownMode::DRAIN);
+    EXPECT_EQ(runtime.stats().status, RuntimeStatus::STOPPING);
+    executor.runAll();
+    EXPECT_TRUE(runtime.waitIdle());
+    EXPECT_EQ(runtime.stats().status, RuntimeStatus::STOPPED);
+    EXPECT_EQ(machine.values, (std::vector<int>{7}));
+}
+
+TEST(StateMachineRuntime, DrainTaskYieldsAfterMaxDrainBatch)
+{
+    RecordingMachine machine;
+    ManualExecutor executor;
+    auto options = executor.options();
+    options.maxDrainBatch = 2;
+    StateMachineRuntime<RecordingMachine> runtime(machine, options);
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_EQ(runtime.post(i), PostStatus::ACCEPTED);
+    }
+    ASSERT_EQ(executor.size(), 1U);
+    std::vector<std::size_t> processedPerTask;
+    for (;;) {
+        const auto before = runtime.stats().processed;
+        if (!executor.runOne()) {
+            break;
+        }
+        processedPerTask.push_back(static_cast<std::size_t>(runtime.stats().processed - before));
+    }
+    EXPECT_EQ(processedPerTask, (std::vector<std::size_t>{2, 2, 1}));
+    EXPECT_EQ(machine.values, (std::vector<int>{0, 1, 2, 3, 4}));
+    EXPECT_TRUE(runtime.waitIdle());
+}
+
+TEST(StateMachineRuntime, RejectedHandoffKeepsDrainingInPlace)
+{
+    RecordingMachine machine;
+    ManualExecutor executor;
+    auto options = executor.options();
+    options.maxDrainBatch = 1;
+    StateMachineRuntime<RecordingMachine> runtime(machine, options);
+    for (int i = 0; i < 3; ++i) {
+        runtime.post(i);
+    }
+    executor.setAccept(false);
+    EXPECT_TRUE(executor.runOne());
+    EXPECT_EQ(machine.values, (std::vector<int>{0, 1, 2}));
+    const auto stats = runtime.stats();
+    EXPECT_EQ(stats.executorFailures, 2U);
+    EXPECT_EQ(stats.dropped, 0U);
+    EXPECT_EQ(stats.queued, 0U);
+    EXPECT_EQ(stats.status, RuntimeStatus::RUNNING);
+}
+
+TEST(StateMachineRuntime, InlineExecutorHandoffDoesNotRecurse)
+{
+    RecordingMachine machine;
+    int depth = 0;
+    int maxDepth = 0;
+    RuntimeOptions options;
+    options.maxDrainBatch = 1;
+    options.executor = [&](EventTask task) {
+        ++depth;
+        maxDepth = std::max(maxDepth, depth);
+        task();
+        --depth;
+        return true;
+    };
+    StateMachineRuntime<RecordingMachine> *self = nullptr;
+    machine.action = [&](int value) {
+        if (value < 200) {
+            self->post(value + 1);
+        }
+    };
+    StateMachineRuntime<RecordingMachine> runtime(machine, options);
+    self = &runtime;
+    EXPECT_EQ(runtime.post(0), PostStatus::ACCEPTED);
+    EXPECT_EQ(machine.values.size(), 201U);
+    EXPECT_LE(maxDepth, 2);
+}
+
+TEST(StateMachineRuntime, BlockingPostTimesOut)
+{
+    RecordingMachine machine;
+    ManualExecutor executor;
+    auto options = executor.options();
+    options.capacity = 1;
+    options.queueFullPolicy = QueueFullPolicy::BLOCK;
+    options.blockTimeout = std::chrono::milliseconds(50);
+    StateMachineRuntime<RecordingMachine> runtime(machine, options);
+    EXPECT_EQ(runtime.post(1), PostStatus::ACCEPTED);
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(runtime.post(2), PostStatus::TIMEOUT);
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(40));
+    EXPECT_EQ(runtime.stats().accepted, 1U);
+    executor.runAll();
+    EXPECT_EQ(machine.values, (std::vector<int>{1}));
+}
+
+TEST(StateMachineRuntime, BlockingPostWakesWhenSpaceFrees)
+{
+    RecordingMachine machine;
+    ManualExecutor executor;
+    auto options = executor.options();
+    options.capacity = 1;
+    options.queueFullPolicy = QueueFullPolicy::BLOCK;
+    options.blockTimeout = novainfra::statemachine::kWaitForever;
+    StateMachineRuntime<RecordingMachine> runtime(machine, options);
+    EXPECT_EQ(runtime.post(1), PostStatus::ACCEPTED);
+    auto blocked = std::async(std::launch::async, [&] { return runtime.post(2); });
+    EXPECT_EQ(blocked.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
+    executor.runAll();
+    EXPECT_EQ(blocked.get(), PostStatus::ACCEPTED);
+    executor.runAll();
+    EXPECT_EQ(machine.values, (std::vector<int>{1, 2}));
 }

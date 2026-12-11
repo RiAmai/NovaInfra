@@ -1,4 +1,4 @@
-#include <config/config.h>
+#include <novainfra/config/config.h>
 
 #include <filesystem>
 #include <fstream>
@@ -57,7 +57,13 @@ public:
         }
 
         std::cout << "Validation PASSED\n\n";
-        printConfigSummary(result.value().snapshot());
+        const auto snapshot = result.value().snapshot();
+        if (!snapshot.warnings().empty()) {
+            novainfra::config::Error warnings;
+            warnings.diagnostics = snapshot.warnings();
+            std::cout << warnings.message() << "\n\n";
+        }
+        printConfigSummary(snapshot);
         return true;
     }
 
@@ -68,7 +74,7 @@ private:
         std::cout << "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
 
         for (const auto &diag : error.diagnostics) {
-            std::cout << "  ⚠ ";
+            std::cout << (diag.severity == novainfra::config::Severity::WARNING ? "  (warning) " : "  ⚠ ");
 
             // 错误类型
             switch (diag.code) {
@@ -121,7 +127,7 @@ private:
         std::cout << "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";
     }
 
-    void printConfigSummary(const novainfra::config::Snapshot &snapshot) const
+    void printConfigSummary(const novainfra::config::Snapshot &) const
     {
         std::cout << "Configuration Summary:\n";
         std::cout << "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n";

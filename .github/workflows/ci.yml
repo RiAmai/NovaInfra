@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.compiler }} / ${{ matrix.preset }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        preset:
+          - linux-ninja-debug
+          - linux-ninja-release
+          - linux-ninja-shared
+          - linux-ninja-asan
+          - linux-ninja-tsan
+    env:
+      CC: ${{ matrix.compiler == 'gcc' && 'gcc-13' || 'clang-18' }}
+      CXX: ${{ matrix.compiler == 'gcc' && 'g++-13' || 'clang++-18' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libsqlite3-dev pkg-config
+
+      - name: Cache FetchContent downloads
+        uses: actions/cache@v4
+        with:
+          path: build/${{ matrix.preset }}/_deps/*-subbuild/*-populate-prefix/src/*.zip
+          key: deps-${{ hashFiles('cmake/NovaInfraDependencies.cmake') }}
+
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+
+      - name: Build
+        run: cmake --build --preset build-${{ matrix.preset }}
+
+      # Recent kernels use more mmap randomisation bits than TSan supports.
+      - name: Relax ASLR for TSan
+        if: matrix.preset == 'linux-ninja-tsan'
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      - name: Test
+        run: ctest --preset test-${{ matrix.preset }}
+
+  offline:
+    name: offline build (system packages, no downloads)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build libsqlite3-dev pkg-config libgtest-dev
+          # Ubuntu 24.04's fmt (9.1) is older than NovaInfra's minimum and it
+          # ships no toml++ package, so install the pinned releases.
+          git clone --depth 1 --branch 12.2.0 https://github.com/fmtlib/fmt.git /tmp/fmt
+          cmake -S /tmp/fmt -B /tmp/fmt/build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/deps \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DFMT_TEST=OFF -DFMT_DOC=OFF
+          cmake --build /tmp/fmt/build
+          cmake --install /tmp/fmt/build
+          git clone --depth 1 --branch v3.4.0 https://github.com/marzer/tomlplusplus.git /tmp/tomlplusplus
+          cmake -S /tmp/tomlplusplus -B /tmp/tomlplusplus/build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/deps
+          cmake --install /tmp/tomlplusplus/build
+
+      - name: Configure
+        run: cmake --preset linux-ninja-offline -DCMAKE_PREFIX_PATH=/opt/deps
+
+      - name: Build
+        run: cmake --build --preset build-linux-ninja-offline
+
+      - name: Test
+        run: ctest --preset test-linux-ninja-offline
+
+  no-exceptions:
+    name: build with NOVAINFRA_NO_EXCEPTIONS=ON
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build libsqlite3-dev pkg-config
+
+      # Libraries and examples only: the tests use exceptions themselves.
+      - name: Configure
+        run: >
+          cmake -S . -B build/no-exceptions -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          -DNOVAINFRA_NO_EXCEPTIONS=ON -DNOVAINFRA_WARNINGS_AS_ERRORS=ON
+          -DNOVAINFRA_BUILD_TESTS=OFF -DNOVAINFRA_BUILD_EXAMPLES=ON
+
+      - name: Build
+        run: cmake --build build/no-exceptions

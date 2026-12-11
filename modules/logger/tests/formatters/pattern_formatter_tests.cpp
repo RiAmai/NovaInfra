@@ -1,4 +1,4 @@
-#include <logger/formatters/pattern_formatter.h>
+#include <novainfra/logger/formatters/pattern_formatter.h>
 
 #include <gtest/gtest.h>
 
@@ -15,7 +15,7 @@ novainfra::log::LogMsg makeMessage(novainfra::SystemTimePoint timestamp,
 {
     return novainfra::log::LogMsg{
         timestamp,
-        novainfra::log::Level::INFO,
+        novainfra::log::Level::Info,
         novainfra::core::threadId(),
         novainfra::log::SourceLocation{file, 42, "function"},
         "formatter",
@@ -42,7 +42,7 @@ TEST(PatternFormatterOutput, DefaultPatternAppendsAndPreservesEmbeddedNullFields
     const std::string file("path/fi\0le.cpp", 14);
     const novainfra::log::LogMsg logMessage{
         novainfra::SystemTimePoint{std::chrono::milliseconds{5}},
-        novainfra::log::Level::INFO,
+        novainfra::log::Level::Info,
         7,
         novainfra::log::SourceLocation{file, 42, "function"},
         loggerName,
@@ -151,7 +151,7 @@ TEST(PatternFormatterOutput, PreservesLongAndEmbeddedNullFields)
     const std::string function("func\0tion", 9);
     const novainfra::log::LogMsg logMessage{
         novainfra::SystemTimePoint{},
-        novainfra::log::Level::INFO,
+        novainfra::log::Level::Info,
         7,
         novainfra::log::SourceLocation{file, 42, function},
         loggerName,

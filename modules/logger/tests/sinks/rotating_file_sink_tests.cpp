@@ -1,6 +1,6 @@
-#include <logger/logger.h>
-#include <logger/sinks/rotating_file_sink.h>
-#include <core/os_utils.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/sinks/rotating_file_sink.h>
+#include <novainfra/core/os_utils.h>
 
 #include <gtest/gtest.h>
 
@@ -13,6 +13,8 @@
 #include <string>
 #include <system_error>
 #include <thread>
+
+#include <unistd.h>
 
 namespace {
 
@@ -156,6 +158,67 @@ TEST(RotatingFileSink, RotateOnOpenArchivesExistingFile)
 
     EXPECT_EQ(readFile(path), "fresh\n");
     EXPECT_EQ(readFile(RotatingSink::calcFilename(path.string(), 1)), "existing\n");
+}
+
+
+TEST(RotatingFileSink, RenameFailureKeepsWritingToCurrentFileAndBacksOff)
+{
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "directory permissions are not enforced for root";
+    }
+    const ScopedTempDirectory tempDirectory;
+    const auto directory = tempDirectory.path() / "logs";
+    std::filesystem::create_directories(directory);
+    const auto path = directory / "app.log";
+    auto sink = std::make_shared<RotatingSink>(path.string(), 10, 2);
+    sink->setPattern("%v");
+    novainfra::log::Logger logger("rotate-test", sink);
+    int errors = 0;
+    logger.setErrHandler([&](const std::string &) { ++errors; });
+
+    logger.info("0000");
+    logger.info("0001");
+    // Make the directory read-only: renames fail, but the open fd still writes.
+    std::filesystem::permissions(directory, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    logger.info("0002");  // rotation attempt fails, message still written
+    logger.info("0003");  // within the backoff window: no new attempt
+    logger.info("0004");
+    logger.flush();
+    std::filesystem::permissions(directory, std::filesystem::perms::owner_all);
+
+    EXPECT_EQ(errors, 1);
+    EXPECT_EQ(readFile(path), "0000\n0001\n0002\n0003\n0004\n");
+    EXPECT_FALSE(std::filesystem::exists(RotatingSink::calcFilename(path.string(), 1)));
+
+    // After the backoff the next message rotates normally.
+    std::this_thread::sleep_for(RotatingSink::kInitialRetryDelay + std::chrono::milliseconds(50));
+    logger.info("0005");
+    logger.flush();
+    EXPECT_EQ(readFile(path), "0005\n");
+    EXPECT_EQ(readFile(RotatingSink::calcFilename(path.string(), 1)), "0000\n0001\n0002\n0003\n0004\n");
+}
+
+TEST(RotatingFileSink, RotateNowReportsFailureAndKeepsFileUsable)
+{
+    if (::geteuid() == 0) {
+        GTEST_SKIP() << "directory permissions are not enforced for root";
+    }
+    const ScopedTempDirectory tempDirectory;
+    const auto directory = tempDirectory.path() / "logs";
+    std::filesystem::create_directories(directory);
+    const auto path = directory / "app.log";
+    auto sink = std::make_shared<RotatingSink>(path.string(), 1024, 2);
+    sink->setPattern("%v");
+    novainfra::log::Logger logger("rotate-test", sink);
+    logger.info("before");
+    logger.flush();
+
+    std::filesystem::permissions(directory, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    EXPECT_THROW(sink->rotateNow(), std::system_error);
+    logger.info("after");
+    logger.flush();
+    std::filesystem::permissions(directory, std::filesystem::perms::owner_all);
+    EXPECT_EQ(readFile(path), "before\nafter\n");
 }
 
 }  // namespace

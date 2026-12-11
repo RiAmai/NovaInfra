@@ -1,12 +1,14 @@
-#include <thread_pool/thread_pool.h>
+#include <novainfra/thread_pool/thread_pool.h>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -14,18 +16,30 @@ using novainfra::threadpool::ThreadPool;
 using novainfra::threadpool::ThreadPoolOptions;
 
 namespace {
-struct LvalueCallable {
+struct CountingCallable {
     int value = 0;
-    int operator()() & { return ++value; }
+    int operator()() { return ++value; }
 };
 
 struct RvalueCallable {
     int operator()() && { return 42; }
 };
+
+// Records whether an instance is still alive when it is used.
+struct LifetimeProbe {
+    explicit LifetimeProbe(std::atomic<int> &liveCount) : live(&liveCount) { live->fetch_add(1); }
+    LifetimeProbe(const LifetimeProbe &other) : live(other.live) { live->fetch_add(1); }
+    LifetimeProbe(LifetimeProbe &&other) noexcept : live(other.live) { live->fetch_add(1); }
+    LifetimeProbe &operator=(const LifetimeProbe &) = delete;
+    LifetimeProbe &operator=(LifetimeProbe &&) = delete;
+    ~LifetimeProbe() { live->fetch_sub(1); }
+    std::atomic<int> *live;
+};
 }  // namespace
 
 #ifdef NOVAINFRA_THREAD_POOL_TESTING
-namespace novainfra::threadpool {
+NOVAINFRA_NAMESPACE_BEGIN
+namespace threadpool {
 class ThreadPoolTestAccess
 {
 public:
@@ -40,7 +54,8 @@ public:
         pool.workerExited();
     }
 };
-}  // namespace novainfra::threadpool
+}  // namespace threadpool
+NOVAINFRA_NAMESPACE_END
 #endif
 
 TEST(ThreadPool, SubmitReturnsValueAndSupportsMoveOnlyArguments)
@@ -55,24 +70,59 @@ TEST(ThreadPool, SubmitReturnsValueAndSupportsMoveOnlyArguments)
     EXPECT_EQ(value.get(), 42);
 }
 
-TEST(ThreadPool, PreservesCallableAndArgumentValueCategories)
+TEST(ThreadPool, CopiesLvalueCallablesAndArgumentsLikeStdThread)
 {
     ThreadPoolOptions options;
     options.workerCount = 1;
     options.queueCapacity = 8;
     ThreadPool pool(options);
 
-    LvalueCallable lvalueCallable;
-    auto lvalueResult = pool.submit(lvalueCallable);
+    // The pool owns a copy: the caller's callable and argument are untouched.
+    CountingCallable callable;
+    auto callableResult = pool.submit(callable);
     auto rvalueResult = pool.submit(RvalueCallable{});
     int value = 10;
-    auto referenceResult = pool.submit([](int &input) { return ++input; }, value);
+    auto copiedResult = pool.submit([](int input) { return ++input; }, value);
+    std::string text = "copied";
+    auto stringResult = pool.submit([](std::string input) { return input.size(); }, text);
 
-    EXPECT_EQ(lvalueResult.get(), 1);
+    EXPECT_EQ(callableResult.get(), 1);
+    EXPECT_EQ(callable.value, 0);
     EXPECT_EQ(rvalueResult.get(), 42);
-    EXPECT_EQ(referenceResult.get(), 11);
-    EXPECT_EQ(value, 11);
-    EXPECT_EQ(lvalueCallable.value, 1);
+    EXPECT_EQ(copiedResult.get(), 11);
+    EXPECT_EQ(value, 10);
+    EXPECT_EQ(stringResult.get(), 6U);
+    EXPECT_EQ(text, "copied");
+}
+
+// Regression: the natural executor adapter `[&pool](std::function<void()> task)
+// { return pool.tryPost(task); }` used to queue a reference to the adapter's own
+// parameter, which was destroyed when the adapter returned (stack-use-after-return).
+TEST(ThreadPool, LvalueTaskOutlivesTheSubmittingScope)
+{
+    ThreadPoolOptions options;
+    options.workerCount = 1;
+    options.queueCapacity = 8;
+    ThreadPool pool(options);
+    std::promise<void> release;
+    auto gate = release.get_future().share();
+    pool.post([gate] { gate.wait(); });
+
+    std::atomic<int> live{0};
+    std::atomic<bool> sawLiveProbe{false};
+    auto adapter = [&pool](std::function<void()> task) { return pool.tryPost(task); };
+    {
+        LifetimeProbe probe(live);
+        ASSERT_TRUE(adapter([probe, &sawLiveProbe] { sawLiveProbe = probe.live->load() > 0; }));
+        auto local = std::string(64, 'x');
+        ASSERT_TRUE(pool.tryPost([](const std::string &input) { EXPECT_EQ(input.size(), 64U); }, local));
+    }
+    // The caller's objects are gone; the queued copies must still be valid.
+    EXPECT_EQ(live.load(), 1);
+    release.set_value();
+    pool.waitIdle();
+    EXPECT_TRUE(sawLiveProbe.load());
+    EXPECT_EQ(live.load(), 0);
 }
 
 TEST(ThreadPool, PreservesExplicitReferenceWrapper)
@@ -91,6 +141,25 @@ TEST(ThreadPool, PreservesExplicitReferenceWrapper)
     result.get();
     EXPECT_EQ(constantResult.get(), 2);
     EXPECT_EQ(value, 42);
+}
+
+// Regression: waitIdle() used to return before the finished task's captures
+// were destroyed, so code relying on "idle" could still race with them.
+TEST(ThreadPool, WaitIdleReturnsAfterTaskCapturesAreDestroyed)
+{
+    ThreadPoolOptions options;
+    options.workerCount = 2;
+    options.queueCapacity = 64;
+    ThreadPool pool(options);
+    std::atomic<int> live{0};
+
+    for (int round = 0; round < 200; ++round) {
+        for (int i = 0; i < 8; ++i) {
+            pool.post([probe = LifetimeProbe(live)] { (void)probe; });
+        }
+        pool.waitIdle();
+        ASSERT_EQ(live.load(), 0) << "round " << round;
+    }
 }
 
 TEST(ThreadPool, ExecutesAllTasksAndWaitsIdle)

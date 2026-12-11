@@ -1,7 +1,10 @@
+novainfra_enable_warnings()
+
 # 是否构建状态机示例程序。
-option(NOVAINFRA_STATE_MACHINE_BUILD_EXAMPLES "Build state machine examples" ON)
+option(NOVAINFRA_STATE_MACHINE_BUILD_EXAMPLES "Build state machine examples" ${NOVAINFRA_BUILD_EXAMPLES})
 
 # 状态机核心为 header-only 接口，底层实现和 Runtime 都在头文件中。
+# vendored 的 Boost.SML 安装在 <novainfra/third_party/boost/sml.hpp>，不占用 <boost/...>。
 add_library(novainfra_state_machine INTERFACE)
 add_library(NovaInfra::StateMachine ALIAS novainfra_state_machine)
 target_compile_features(novainfra_state_machine INTERFACE cxx_std_17)
@@ -10,13 +13,11 @@ target_include_directories(novainfra_state_machine INTERFACE
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_link_libraries(novainfra_state_machine INTERFACE NovaInfra::Core)
-set_target_properties(novainfra_state_machine PROPERTIES EXPORT_NAME StateMachine)
 
-# 安装目标和公共头文件，包含 vendored 的 Boost.SML 单头文件。
-install(TARGETS novainfra_state_machine EXPORT NovaInfraTargets)
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+novainfra_configure_interface_library(novainfra_state_machine StateMachine)
+novainfra_install_headers()
 
-if(BUILD_TESTING AND PROJECT_IS_TOP_LEVEL)
+if(NOVAINFRA_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 

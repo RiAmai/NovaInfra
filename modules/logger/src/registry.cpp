@@ -1,10 +1,13 @@
-#include <logger/registry.h>
+#include <novainfra/logger/registry.h>
 
-#include <logger/async/async_log_thread_pool.h>
-#include <logger/formatters/pattern_formatter.h>
-#include <logger/logger.h>
-#include <logger/sinks/console_sink.h>
+#include <novainfra/logger/async/async_log_thread_pool.h>
+#include <novainfra/logger/formatters/pattern_formatter.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/sinks/console_sink.h>
 
+#include "detail/default_level_gate.h"
+
+#include <atomic>
 #include <stdexcept>
 #include <utility>
 
@@ -21,6 +24,22 @@ void applyToLoggers(const std::vector<std::shared_ptr<Logger>> &loggers, Apply &
     }
 }
 
+// Set once the Registry singleton has been destroyed (static destruction).
+// Constant-initialised so it is valid in every static destructor.
+std::atomic<bool> registryDestroyed{false};
+
+// Logger handed out after the Registry is gone: no sinks, level Off. Leaked on
+// purpose so code running in later static destructors can still use it.
+const std::shared_ptr<Logger> &orphanLogger()
+{
+    static const auto *logger = [] {
+        auto created = new std::shared_ptr<Logger>(std::make_shared<Logger>("orphan"));
+        (*created)->setLevel(Level::Off);
+        return created;
+    }();
+    return *logger;
+}
+
 }  // namespace
 
 Registry::Registry() : formatter_(std::make_shared<formatters::PatternFormatter>())
@@ -30,11 +49,18 @@ Registry::Registry() : formatter_(std::make_shared<formatters::PatternFormatter>
     logger->setFlushLevel(globalFlushLevel_);
     logger->setFormatter(formatter_->clone());
     loggers_.emplace(logger->name(), logger);
+    detail::publishDefaultLogger(logger.get());
     std::atomic_store_explicit(&defaultLogger_, std::move(logger), std::memory_order_release);
 }
 
 Registry::~Registry()
 {
+    // From here on the default-logger macros and free functions drop
+    // everything, and defaultLogger() returns a sink-less logger instead of
+    // touching this destroyed object.
+    detail::publishDefaultLogger(nullptr);
+    registryDestroyed.store(true, std::memory_order_release);
+
     std::shared_ptr<async::AsyncLogThreadPool> retiredWorker;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -145,6 +171,7 @@ void Registry::registerOrReplaceLogger(std::shared_ptr<Logger> newLogger)
         if (replacesDefault) {
             retiredDefault =
                 std::atomic_exchange_explicit(&defaultLogger_, newLogger, std::memory_order_acq_rel);
+            detail::publishDefaultLogger(newLogger.get());
         }
     }
 }
@@ -204,16 +231,23 @@ void Registry::setDefaultLogger(std::shared_ptr<Logger> newDefaultLogger)
         }
         retiredDefault =
             std::atomic_exchange_explicit(&defaultLogger_, newDefaultLogger, std::memory_order_acq_rel);
+        detail::publishDefaultLogger(newDefaultLogger.get());
     }
 }
 
 std::shared_ptr<Logger> Registry::defaultLogger() const NOVAINFRA_NOEXCEPT
 {
+    if (registryDestroyed.load(std::memory_order_acquire)) {
+        return orphanLogger();
+    }
     return std::atomic_load_explicit(&defaultLogger_, std::memory_order_acquire);
 }
 
 std::shared_ptr<Logger> Registry::findLogger(const std::string &name) const
 {
+    if (registryDestroyed.load(std::memory_order_acquire)) {
+        return nullptr;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = loggers_.find(name);
     return it == loggers_.end() ? nullptr : it->second;
@@ -350,8 +384,22 @@ void Registry::setWorker(std::shared_ptr<async::AsyncLogThreadPool> worker)
     retiredWorker.reset();
 }
 
+bool Registry::setWorkerIfAbsent(std::shared_ptr<async::AsyncLogThreadPool> worker)
+{
+    std::lock_guard<std::mutex> updateLock(updateMutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (worker_) {
+        return false;
+    }
+    worker_ = std::move(worker);
+    return true;
+}
+
 std::shared_ptr<async::AsyncLogThreadPool> Registry::worker() const NOVAINFRA_NOEXCEPT
 {
+    if (registryDestroyed.load(std::memory_order_acquire)) {
+        return nullptr;
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     return worker_;
 }
@@ -368,6 +416,9 @@ void Registry::applyAll(const std::function<void(std::shared_ptr<Logger>)> &func
     if (!func) {
         NOVAINFRA_THROW(std::invalid_argument("Registry callback must not be empty"));
     }
+    if (registryDestroyed.load(std::memory_order_acquire)) {
+        return;
+    }
 
     std::vector<std::shared_ptr<Logger>> loggers;
     {
@@ -381,6 +432,9 @@ void Registry::applyAll(const std::function<void(std::shared_ptr<Logger>)> &func
 
 void Registry::flushAll()
 {
+    if (registryDestroyed.load(std::memory_order_acquire)) {
+        return;
+    }
     std::vector<std::shared_ptr<Logger>> loggers;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -431,8 +485,8 @@ void Registry::shutdown()
     std::unique_lock<std::mutex> updateLock(updateMutex_);
     auto freshDefault = makeDefaultLogger();
     auto freshFormatter = std::make_shared<formatters::PatternFormatter>();
-    freshDefault->setLevel(Level::INFO);
-    freshDefault->setFlushLevel(Level::OFF);
+    freshDefault->setLevel(Level::Info);
+    freshDefault->setFlushLevel(Level::Off);
     freshDefault->setFormatter(freshFormatter->clone());
     freshDefault->setErrHandler(ErrHandler{});
     Loggers freshLoggers;
@@ -450,13 +504,14 @@ void Registry::shutdown()
         retiredLevels = std::move(logLevels_);
         retiredDefault =
             std::atomic_exchange_explicit(&defaultLogger_, freshDefault, std::memory_order_acq_rel);
+        detail::publishDefaultLogger(freshDefault.get());
         retiredFormatter = std::move(formatter_);
         formatter_ = std::move(freshFormatter);
         retiredErrHandler = std::move(errHandler_);
         retiredWorker = std::move(worker_);
 
-        globalLogLevel_ = Level::INFO;
-        globalFlushLevel_ = Level::OFF;
+        globalLogLevel_ = Level::Info;
+        globalFlushLevel_ = Level::Off;
         autoRegistration_ = true;
         backtraceMsgNum_ = 0;
 

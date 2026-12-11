@@ -1,59 +1,72 @@
 @PACKAGE_INIT@
 
+# NovaInfra package configuration.
+#
+#   find_package(NovaInfra 0.2 CONFIG REQUIRED COMPONENTS Logger Config)
+#
+# Without COMPONENTS every module that was built is loaded. Each component
+# sets NovaInfra_<Component>_FOUND; requesting a module that this install
+# does not contain fails find_package() with a clear message.
+
 include(CMakeFindDependencyMacro)
 
-if("@MODULES_LOGGER_ENABLE@")
-    find_dependency(Threads)
+set(_NovaInfra_built_components @NOVAINFRA_BUILT_COMPONENTS@)
+
+# Component -> components it depends on.
+set(_NovaInfra_Core_requires "")
+set(_NovaInfra_Logger_requires Core)
+set(_NovaInfra_Config_requires Core)
+set(_NovaInfra_ThreadPool_requires Core)
+set(_NovaInfra_SqlitePool_requires Core)
+set(_NovaInfra_EventBus_requires Core)
+set(_NovaInfra_StateMachine_requires Core)
+
+foreach(_NovaInfra_component IN LISTS _NovaInfra_built_components)
+    set(NovaInfra_${_NovaInfra_component}_FOUND TRUE)
+endforeach()
+
+foreach(_NovaInfra_component IN LISTS NovaInfra_FIND_COMPONENTS)
+    if(NOT _NovaInfra_component IN_LIST _NovaInfra_built_components)
+        set(NovaInfra_${_NovaInfra_component}_FOUND FALSE)
+        if(NovaInfra_FIND_REQUIRED_${_NovaInfra_component})
+            string(REPLACE ";" ", " _NovaInfra_available "${_NovaInfra_built_components}")
+            set(NovaInfra_NOT_FOUND_MESSAGE
+                "NovaInfra component '${_NovaInfra_component}' is not part of this installation "
+                "(available: ${_NovaInfra_available}). Rebuild NovaInfra with the module enabled.")
+        endif()
+    endif()
+endforeach()
+
+# Dependencies of the installed targets.
+find_dependency(Threads)
+
+if("Logger" IN_LIST _NovaInfra_built_components)
+    find_dependency(fmt @NOVAINFRA_FMT_MIN_VERSION@ CONFIG)
 endif()
 
-if("@MODULES_SQLITE_POOL_ENABLE@")
-    find_dependency(Threads)
+if("SqlitePool" IN_LIST _NovaInfra_built_components)
     if("@NOVAINFRA_SQLITE_DEPENDENCY@" STREQUAL "SQLite3")
         find_dependency(SQLite3)
     elseif("@NOVAINFRA_SQLITE_DEPENDENCY@" STREQUAL "sqlite-pkg")
         find_dependency(PkgConfig)
-        pkg_check_modules(PKGSQLITE3 REQUIRED sqlite3)
-        if(NOT TARGET _sqlite3_pkgcfg)
-            add_library(_sqlite3_pkgcfg INTERFACE IMPORTED)
-            set_target_properties(_sqlite3_pkgcfg PROPERTIES
-                INTERFACE_INCLUDE_DIRECTORIES "${PKGSQLITE3_INCLUDE_DIRS}"
-                INTERFACE_LINK_LIBRARIES "${PKGSQLITE3_LIBRARIES}"
-                INTERFACE_LINK_DIRECTORIES "${PKGSQLITE3_LIBRARY_DIRS}")
-        endif()
+        pkg_check_modules(NovaInfraSQLite3 REQUIRED IMPORTED_TARGET sqlite3)
     elseif("@NOVAINFRA_SQLITE_DEPENDENCY@" STREQUAL "sqlcipher")
         find_package(PkgConfig QUIET)
         if(PkgConfig_FOUND)
             pkg_check_modules(NovaInfraSQLCipher QUIET IMPORTED_TARGET sqlcipher)
         endif()
-        if(NOT TARGET NovaInfraSQLiteBackend)
-            add_library(NovaInfraSQLiteBackend INTERFACE IMPORTED)
-            if(TARGET PkgConfig::NovaInfraSQLCipher)
-                set_property(TARGET NovaInfraSQLiteBackend PROPERTY
-                    INTERFACE_LINK_LIBRARIES PkgConfig::NovaInfraSQLCipher)
-            else()
-                find_library(NovaInfra_SQLCipher_LIBRARY NAMES sqlcipher REQUIRED)
-                find_path(NovaInfra_SQLCipher_INCLUDE NAMES sqlite3.h PATH_SUFFIXES sqlcipher REQUIRED)
-                set_target_properties(NovaInfraSQLiteBackend PROPERTIES
-                    INTERFACE_INCLUDE_DIRECTORIES "${NovaInfra_SQLCipher_INCLUDE}"
-                    INTERFACE_LINK_LIBRARIES "${NovaInfra_SQLCipher_LIBRARY}")
-            endif()
+        if(NOT TARGET PkgConfig::NovaInfraSQLCipher AND NOT TARGET NovaInfraSQLCipher)
+            find_library(NovaInfra_SQLCipher_LIBRARY NAMES sqlcipher REQUIRED)
+            find_path(NovaInfra_SQLCipher_INCLUDE NAMES sqlite3.h PATH_SUFFIXES sqlcipher REQUIRED)
+            add_library(NovaInfraSQLCipher INTERFACE IMPORTED)
+            set_target_properties(NovaInfraSQLCipher PROPERTIES
+                INTERFACE_INCLUDE_DIRECTORIES "${NovaInfra_SQLCipher_INCLUDE}"
+                INTERFACE_LINK_LIBRARIES "${NovaInfra_SQLCipher_LIBRARY}")
         endif()
     endif()
     if("@NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY@" STREQUAL "OpenSSL")
         find_dependency(OpenSSL COMPONENTS Crypto)
     endif()
-endif()
-
-if("@MODULES_THREAD_POOL_ENABLE@")
-    find_dependency(Threads)
-endif()
-
-if("@MODULES_EVENT_BUS_ENABLE@")
-    find_dependency(Threads)
-endif()
-
-if("@MODULES_CONFIG_ENABLE@")
-    find_dependency(Threads)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/NovaInfraTargets.cmake")

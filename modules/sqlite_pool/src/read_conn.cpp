@@ -1,5 +1,5 @@
-#include <sqlite_pool/read_conn.h>
-#include <sqlite_pool/sqlite_error.h>
+#include <novainfra/sqlite_pool/read_conn.h>
+#include <novainfra/sqlite_pool/sqlite_error.h>
 
 NOVAINFRA_NAMESPACE_BEGIN
 namespace sqlitepool {

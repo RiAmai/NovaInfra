@@ -1,5 +1,5 @@
-#include <logger/detail/file_assistant.h>
-#include <core/os_utils.h>
+#include <novainfra/logger/detail/file_assistant.h>
+#include <novainfra/core/os_utils.h>
 
 #include <cerrno>
 #include <exception>
@@ -35,48 +35,58 @@ void FileAssistant::closeNoThrow() NOVAINFRA_NOEXCEPT
         { std::fputs("[*** LOG FILE ERROR ***] close failed with an unknown exception\n", stderr); })
 }
 
-void FileAssistant::open(const Filename &fname, bool truncate)
+std::FILE *FileAssistant::openStream(const Filename &fname, bool truncate, int tries, std::error_code &error)
 {
-    close();
-    filename_ = fname;
-
     auto *mode = NOVAINFRA_FILENAME("ab");
     auto *truncMode = NOVAINFRA_FILENAME("wb");
 
     if (eventHandlers_.beforeOpen) {
-        eventHandlers_.beforeOpen(filename_);
+        eventHandlers_.beforeOpen(fname);
     }
-    for (int tries = 0; tries < openTries_; ++tries) {
+    for (int attempt = 0; attempt < tries; ++attempt) {
+        if (attempt > 0) {
+            core::sleepForMillis(openInterval_);
+        }
         // create containing folder if not exists already.
         core::createDir(core::dirName(fname));
         if (truncate) {
             std::FILE *tmp;
             if (core::openFile(&tmp, fname, truncMode)) {
+                error = std::error_code(errno, std::generic_category());
                 continue;
             }
             std::fclose(tmp);
         }
-        if (!core::openFile(&fd_, fname, mode)) {
+        std::FILE *stream = nullptr;
+        if (!core::openFile(&stream, fname, mode)) {
             if (eventHandlers_.afterOpen) {
                 NOVAINFRA_TRY
                 {
-                    eventHandlers_.afterOpen(filename_, fd_);
+                    eventHandlers_.afterOpen(fname, stream);
                 }
                 NOVAINFRA_CATCH_ALL_BODY({
-                    auto *openedFile = std::exchange(fd_, nullptr);
-                    std::fclose(openedFile);
+                    std::fclose(stream);
                     NOVAINFRA_RETHROW_CURRENT();
                 })
             }
-            return;
+            return stream;
         }
-
-        core::sleepForMillis(openInterval_);
+        error = std::error_code(errno, std::generic_category());
     }
+    return nullptr;
+}
 
-    NOVAINFRA_THROW(
-        std::system_error(std::error_code(errno, std::generic_category()),
-                          "Failed opening file " + core::filenameToStr(filename_) + " for writing"));
+void FileAssistant::open(const Filename &fname, bool truncate)
+{
+    close();
+    filename_ = fname;
+
+    std::error_code error;
+    fd_ = openStream(filename_, truncate, openTries_, error);
+    if (fd_ == nullptr) {
+        NOVAINFRA_THROW(std::system_error(error, "Failed opening file " + core::filenameToStr(filename_) +
+                                                     " for writing"));
+    }
 }
 
 void FileAssistant::reopen(bool truncate)
@@ -85,6 +95,21 @@ void FileAssistant::reopen(bool truncate)
         NOVAINFRA_THROW(std::runtime_error("Failed reopening file: no file was opened previously"));
     }
     this->open(filename_, truncate);
+}
+
+bool FileAssistant::replace(bool truncate, std::error_code &error)
+{
+    if (filename_.empty()) {
+        NOVAINFRA_THROW(std::runtime_error("Failed reopening file: no file was opened previously"));
+    }
+    auto *fresh = openStream(filename_, truncate, 1, error);
+    if (fresh == nullptr) {
+        return false;
+    }
+    if (auto *previous = std::exchange(fd_, fresh)) {
+        closeStream(previous);
+    }
+    return true;
 }
 
 void FileAssistant::flush()
@@ -110,8 +135,11 @@ void FileAssistant::close()
     if (fd_ == nullptr) {
         return;
     }
+    closeStream(std::exchange(fd_, nullptr));
+}
 
-    auto *closingFile = std::exchange(fd_, nullptr);
+void FileAssistant::closeStream(std::FILE *closingFile)
+{
     std::exception_ptr firstFailure;
     NOVAINFRA_TRY
     {

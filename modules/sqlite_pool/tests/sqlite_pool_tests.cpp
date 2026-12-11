@@ -1,5 +1,6 @@
-#include <sqlite_pool/connection_pool.h>
-#include <sqlite_pool/sqlite_error.h>
+#include <novainfra/sqlite_pool/connection_pool.h>
+#include <novainfra/sqlite_pool/sqlite_error.h>
+#include <novainfra/sqlite_pool/transaction.h>
 
 #include <gtest/gtest.h>
 
@@ -7,10 +8,13 @@
 #include <chrono>
 #include <filesystem>
 #include <future>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -48,6 +52,51 @@ novainfra::sqlitepool::PoolOptions oneReader()
 int DenyAllAuthorizer(void *, int, const char *, const char *, const char *, const char *)
 {
     return SQLITE_DENY;
+}
+
+namespace sp = novainfra::sqlitepool;
+
+// Collects PoolOptions::onError reports (called from any thread).
+class ErrorLog
+{
+public:
+    sp::PoolErrorHandler handler()
+    {
+        return [this](int code, const std::string &message) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            entries_.emplace_back(code, message);
+        };
+    }
+    std::size_t size() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return entries_.size();
+    }
+    std::string text() const
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::string all;
+        for (const auto &entry : entries_) {
+            all += std::to_string(entry.first) + ": " + entry.second + "\n";
+        }
+        return all;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<std::pair<int, std::string>> entries_;
+};
+
+std::size_t countRows(sp::ConnectionPool &pool, const std::string &table)
+{
+    return static_cast<std::size_t>(
+        std::stoul(pool.read().query("SELECT COUNT(*) AS n FROM " + table).front().at("n")));
+}
+
+long long elapsedMs(std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
+        .count();
 }
 
 TEST(SqlitePool, DefaultAndExplicitReaderPoolSizes)
@@ -283,15 +332,15 @@ TEST(SqlitePool, BackgroundHealthCheckRunsAtConfiguredInterval)
         ASSERT_EQ(sqlite3_set_authorizer(reader.handle(), DenyAllAuthorizer, nullptr), SQLITE_OK);
     }
 
-    bool replaced = false;
-    for (int i = 0; i < 200; ++i) {
-        if (pool.lastHealthCheck().replaced > 0U) {
-            replaced = true;
-            break;
-        }
+    // lastHealthCheck() is overwritten by the next run 10 ms later, so a
+    // poller on a loaded machine can miss the run that replaced the reader.
+    // The cumulative totals cannot be missed.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (pool.healthCheckTotals().replaced == 0U && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    EXPECT_TRUE(replaced);
+    EXPECT_GE(pool.healthCheckTotals().replaced, 1U);
+    EXPECT_NO_THROW(pool.read().query("SELECT 1"));
 }
 
 TEST(SqlitePool, ConcurrentReads)
@@ -518,5 +567,458 @@ TEST(SqlitePool, SlowReadReplacementDoesNotBlockOtherReaderSlots)
     EXPECT_EQ(query.get().front().at("value"), "42");
     EXPECT_EQ(health.get().replaced, 1U);
 }
+
+// ---------------------------------------------------------------------------
+// Transactions
+
+TEST(SqlitePool, WriteConnReleasedWithOpenTransactionIsRolledBackAndReported)
+{
+    TempDatabase database;
+    ErrorLog errors;
+    auto config = oneReader();
+    config.onError = errors.handler();
+    sp::ConnectionPool pool(database.string(), config);
+    pool.write().exec("CREATE TABLE items(value INTEGER)");
+
+    EXPECT_THROW(
+        {
+            auto writer = pool.write();
+            writer.exec("BEGIN");
+            writer.exec("INSERT INTO items VALUES(1)");
+            throw std::runtime_error("forgot to commit");
+        },
+        std::runtime_error);
+
+    EXPECT_EQ(errors.size(), 1U) << errors.text();
+    EXPECT_NE(errors.text().find("open transaction"), std::string::npos) << errors.text();
+    auto writer = pool.write();
+    EXPECT_FALSE(writer.inTransaction());
+    // The next writer starts from a clean connection instead of joining the
+    // abandoned transaction.
+    sp::Transaction tx(writer);
+    writer.exec("INSERT INTO items VALUES(2)");
+    tx.commit();
+    EXPECT_EQ(countRows(pool, "items"), 1U);
+}
+
+TEST(SqlitePool, StatementKeepsWriterLeasedUntilItIsDestroyed)
+{
+    TempDatabase database;
+    ErrorLog errors;
+    auto config = oneReader();
+    config.onError = errors.handler();
+    sp::ConnectionPool pool(database.string(), config);
+    pool.write().exec("CREATE TABLE items(value INTEGER)");
+
+    sp::Statement insert;
+    {
+        auto writer = pool.write();
+        writer.exec("BEGIN IMMEDIATE");
+        insert = writer.prepare("INSERT INTO items VALUES(?)");
+    }
+    // The statement still holds the lease: the transaction stays open and the
+    // writer is not available yet.
+    insert.bind(1, 1).exec();
+    EXPECT_EQ(errors.size(), 0U);
+    std::thread([&pool] { EXPECT_FALSE(pool.tryWrite().has_value()); }).join();
+
+    // Release on another thread: allowed now that the lease is not a mutex.
+    std::thread([statement = std::move(insert)]() mutable { sp::Statement dropped = std::move(statement); })
+        .join();
+    EXPECT_EQ(errors.size(), 1U) << errors.text();
+    auto writer = pool.write(std::chrono::seconds(5));
+    ASSERT_TRUE(writer.has_value());
+    EXPECT_FALSE(writer->inTransaction());
+    EXPECT_EQ(countRows(pool, "items"), 0U);
+}
+
+TEST(SqlitePool, ReadConnReleasedWithOpenTransactionIsRolledBack)
+{
+    TempDatabase database;
+    ErrorLog errors;
+    auto config = oneReader();
+    config.onError = errors.handler();
+    sp::ConnectionPool pool(database.string(), config);
+    {
+        auto reader = pool.read();
+        reader.query("BEGIN");
+        reader.query("SELECT 1");
+    }
+    EXPECT_EQ(errors.size(), 1U) << errors.text();
+    auto reader = pool.read();
+    EXPECT_NE(sqlite3_get_autocommit(reader.handle()), 0);
+}
+
+TEST(SqlitePool, TransactionGuardCommitsOrRollsBackOnDestruction)
+{
+    TempDatabase database;
+    sp::ConnectionPool pool(database.string(), oneReader());
+    pool.write().exec("CREATE TABLE items(value INTEGER)");
+    {
+        auto writer = pool.write();
+        sp::Transaction tx(writer);
+        EXPECT_TRUE(tx.active());
+        EXPECT_FALSE(tx.nested());
+        EXPECT_TRUE(writer.inTransaction());
+        writer.exec("INSERT INTO items VALUES(1)");
+        tx.commit();
+        EXPECT_FALSE(tx.active());
+        EXPECT_FALSE(writer.inTransaction());
+        EXPECT_THROW(tx.commit(), sp::SqliteError);
+    }
+    {
+        auto writer = pool.write();
+        sp::Transaction tx(writer);
+        writer.exec("INSERT INTO items VALUES(2)");
+    }  // not committed
+    {
+        auto writer = pool.write();
+        sp::Transaction tx(writer, sp::TransactionMode::Deferred);
+        writer.exec("INSERT INTO items VALUES(3)");
+        tx.rollback();
+        EXPECT_FALSE(tx.active());
+        EXPECT_FALSE(writer.inTransaction());
+        EXPECT_NO_THROW(tx.rollback());
+    }
+    EXPECT_EQ(countRows(pool, "items"), 1U);
+}
+
+TEST(SqlitePool, NestedTransactionsUseSavepoints)
+{
+    TempDatabase database;
+    sp::ConnectionPool pool(database.string(), oneReader());
+    pool.write().exec("CREATE TABLE items(value INTEGER)");
+
+    auto writer = pool.write();
+    sp::Transaction outer(writer);
+    writer.exec("INSERT INTO items VALUES(1)");
+    {
+        sp::Transaction inner(writer, sp::TransactionMode::Exclusive);  // mode ignored when nested
+        EXPECT_TRUE(inner.nested());
+        writer.exec("INSERT INTO items VALUES(2)");
+    }  // rolls back to the savepoint only
+    EXPECT_TRUE(writer.inTransaction());
+    {
+        sp::Transaction inner(writer);
+        writer.exec("INSERT INTO items VALUES(3)");
+        inner.commit();
+    }
+    EXPECT_THROW(writer.transaction([](sp::WriteConn &db) {
+        db.exec("INSERT INTO items VALUES(4)");
+        throw std::runtime_error("inner failure");
+    }),
+                 std::runtime_error);
+    EXPECT_TRUE(writer.inTransaction());
+    outer.commit();
+    EXPECT_FALSE(writer.inTransaction());
+
+    const auto rows = pool.read().query("SELECT value FROM items ORDER BY value");
+    ASSERT_EQ(rows.size(), 2U);
+    EXPECT_EQ(rows[0].at("value"), "1");
+    EXPECT_EQ(rows[1].at("value"), "3");
+}
+
+TEST(SqlitePool, TransactionKeepsLeaseWhenWriteConnIsMoved)
+{
+    TempDatabase database;
+    sp::ConnectionPool pool(database.string(), oneReader());
+    pool.write().exec("CREATE TABLE items(value INTEGER)");
+
+    std::optional<sp::Transaction> tx;
+    {
+        auto writer = pool.write();
+        tx.emplace(writer);
+        writer.exec("INSERT INTO items VALUES(1)");
+    }  // WriteConn gone, the guard still holds the writer
+    std::thread([&pool] { EXPECT_FALSE(pool.tryWrite().has_value()); }).join();
+    tx->commit();
+    tx.reset();
+    EXPECT_TRUE(pool.tryWrite().has_value());
+    EXPECT_EQ(countRows(pool, "items"), 1U);
+}
+
+TEST(SqlitePool, TransactionGuardSurvivesSqliteAutoRollback)
+{
+    TempDatabase database;
+    ErrorLog errors;
+    auto config = oneReader();
+    config.onError = errors.handler();
+    sp::ConnectionPool pool(database.string(), config);
+    auto writer = pool.write();
+    {
+        sp::Transaction tx(writer);
+        writer.exec("ROLLBACK");  // e.g. SQLite rolled back on SQLITE_FULL
+        EXPECT_FALSE(writer.inTransaction());
+    }  // destructor must not fail or report
+    EXPECT_EQ(errors.size(), 0U) << errors.text();
+}
+
+#if defined(__GNUC__)
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+TEST(SqlitePool, DeprecatedManualBeginCommitStillWorks)
+{
+    TempDatabase database;
+    sp::ConnectionPool pool(database.string(), oneReader());
+    auto writer = pool.write();
+    writer.exec("CREATE TABLE items(value INTEGER)");
+    writer.begin();
+    writer.exec("INSERT INTO items VALUES(1)");
+    writer.commit();
+    writer.begin();
+    writer.exec("INSERT INTO items VALUES(2)");
+    writer.rollback();
+    EXPECT_EQ(countRows(pool, "items"), 1U);
+}
+#if defined(__GNUC__)
+#  pragma GCC diagnostic pop
+#endif
+
+// ---------------------------------------------------------------------------
+// Acquisition
+
+TEST(SqlitePool, ReentrantWriteThrowsInsteadOfDeadlocking)
+{
+    TempDatabase database;
+    sp::ConnectionPool pool(database.string(), oneReader());
+    auto writer = pool.write();
+    try {
+        pool.write();
+        FAIL() << "re-entrant write() returned";
+    } catch (const sp::SqliteError &error) {
+        EXPECT_EQ(error.code(), SQLITE_MISUSE);
+    }
+    EXPECT_THROW(pool.write(std::chrono::milliseconds(10)), sp::SqliteError);
+    EXPECT_FALSE(pool.tryWrite().has_value());
+    // optimize() inside transaction() used to relock the writer mutex (UB).
+    EXPECT_THROW(writer.transaction([&pool](sp::WriteConn &) { pool.optimize(); }), sp::SqliteError);
+    EXPECT_FALSE(writer.inTransaction());
+}
+
+TEST(SqlitePool, TimedAndTryAcquisitionGiveUp)
+{
+    TempDatabase database;
+    sp::ConnectionPool pool(database.string(), oneReader());
+
+    {
+        auto reader = pool.read();
+        EXPECT_FALSE(pool.tryRead().has_value());
+        const auto start = std::chrono::steady_clock::now();
+        EXPECT_FALSE(pool.read(std::chrono::milliseconds(30)).has_value());
+        EXPECT_GE(elapsedMs(start), 25);
+    }
+    EXPECT_TRUE(pool.tryRead().has_value());
+    EXPECT_TRUE(pool.read(std::chrono::milliseconds(0)).has_value());
+
+    auto writer = pool.write();
+    std::thread([&pool] {
+        EXPECT_FALSE(pool.tryWrite().has_value());
+        const auto start = std::chrono::steady_clock::now();
+        EXPECT_FALSE(pool.write(std::chrono::milliseconds(30)).has_value());
+        EXPECT_GE(elapsedMs(start), 25);
+    }).join();
+}
+
+TEST(SqlitePool, TimedWriteSucceedsWhenWriterIsReleased)
+{
+    TempDatabase database;
+    sp::ConnectionPool pool(database.string(), oneReader());
+    std::promise<void> held;
+    std::promise<void> release;
+    auto holder = std::async(std::launch::async, [&] {
+        auto writer = pool.write();
+        held.set_value();
+        release.get_future().wait();
+    });
+    held.get_future().wait();
+    auto waiter = std::async(std::launch::async, [&pool] {
+        return pool.write(std::chrono::seconds(10)).has_value();
+    });
+    EXPECT_EQ(waiter.wait_for(std::chrono::milliseconds(30)), std::future_status::timeout);
+    release.set_value();
+    holder.get();
+    EXPECT_TRUE(waiter.get());
+}
+
+TEST(SqlitePool, ManyWaitersAllGetASlot)
+{
+    TempDatabase database;
+    sp::ConnectionPool pool(database.string(), oneReader());
+    constexpr int kThreads = 16;
+    std::atomic<int> served{0};
+    std::vector<std::thread> threads;
+    {
+        auto reader = pool.read();
+        for (int i = 0; i < kThreads; ++i) {
+            threads.emplace_back([&pool, &served] {
+                for (int j = 0; j < 20; ++j) {
+                    if (pool.read(std::chrono::seconds(30))) {
+                        ++served;
+                    }
+                }
+            });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    for (auto &thread : threads) {
+        thread.join();
+    }
+    EXPECT_EQ(served.load(), kThreads * 20);
+}
+
+// ---------------------------------------------------------------------------
+// Checkpoint
+
+TEST(SqlitePool, PassiveCheckpointDoesNotWaitForReaders)
+{
+    TempDatabase database;
+    auto config = oneReader();
+    config.healthCheckIntervalMs = 0;
+    config.walAutoCheckpointPages = 0;
+    sp::ConnectionPool pool(database.string(), config);
+    pool.write().exec("CREATE TABLE items(value INTEGER)");
+    pool.write().exec("INSERT INTO items VALUES(1), (2), (3)");
+
+    // The old checkpoint() waited for every read slot to be idle, so this
+    // deadlocked when the caller held a reader.
+    std::optional<sp::ReadConn> reader = pool.read();
+    auto cursor = reader->prepare("SELECT value FROM items");
+    ASSERT_TRUE(cursor.step());  // holds a read snapshot
+    pool.write().exec("INSERT INTO items VALUES(4)");
+
+    const auto start = std::chrono::steady_clock::now();
+    const auto passive = pool.checkpoint();
+    EXPECT_TRUE(passive.ok());
+    EXPECT_GT(passive.walFrames, 0);
+    EXPECT_LT(elapsedMs(start), 2000);
+
+    // TRUNCATE must wait for the reader; it gives up with SQLITE_BUSY.
+    const auto truncateStart = std::chrono::steady_clock::now();
+    const auto truncate = pool.checkpoint(SQLITE_CHECKPOINT_TRUNCATE, std::chrono::milliseconds(50));
+    EXPECT_TRUE(truncate.busy());
+    EXPECT_GE(elapsedMs(truncateStart), 40);
+    EXPECT_LT(elapsedMs(truncateStart), 4000);
+
+    cursor = sp::Statement();
+    reader.reset();
+    const auto done = pool.checkpoint(SQLITE_CHECKPOINT_TRUNCATE, std::chrono::seconds(5));
+    EXPECT_TRUE(done.ok());
+    EXPECT_EQ(done.walFrames, 0);
+}
+
+TEST(SqlitePool, CheckpointTimesOutWhileWriterIsHeld)
+{
+    TempDatabase database;
+    sp::ConnectionPool pool(database.string(), oneReader());
+    auto writer = pool.write();
+    std::thread([&pool] {
+        const auto result = pool.checkpoint(SQLITE_CHECKPOINT_PASSIVE, std::chrono::milliseconds(20));
+        EXPECT_TRUE(result.busy());
+    }).join();
+}
+
+TEST(SqlitePool, BackgroundCheckpointKeepsWalBounded)
+{
+    TempDatabase database;
+    auto config = oneReader();
+    config.healthCheckIntervalMs = 0;
+    config.walAutoCheckpointPages = 0;  // only the background checkpoint resets the WAL
+    config.journalSizeLimit = 0;
+    config.checkpointIntervalMs = 10;
+    sp::ConnectionPool pool(database.string(), config);
+    const std::string blob(4096, 'x');
+    {
+        auto writer = pool.write();
+        writer.exec("CREATE TABLE items(value TEXT)");
+        sp::Transaction tx(writer);
+        auto insert = writer.prepare("INSERT INTO items VALUES(?)");
+        for (int i = 0; i < 256; ++i) {
+            insert.bind(1, blob).exec();
+        }
+        insert = sp::Statement();
+        tx.commit();
+    }
+    const auto walPath = database.string() + "-wal";
+    const auto grown = std::filesystem::file_size(walPath);
+    ASSERT_GT(grown, 1024U * 1024U);
+
+    // Once a background checkpoint has copied the WAL back, the next commit
+    // restarts the WAL and truncates it to journal_size_limit.
+    bool shrunk = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!shrunk && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        pool.write().exec("INSERT INTO items VALUES('y')");
+        shrunk = std::filesystem::file_size(walPath) < grown / 4;
+    }
+    EXPECT_TRUE(shrunk);
+}
+
+// ---------------------------------------------------------------------------
+// Configuration
+
+TEST(SqlitePool, JournalModeMismatchIsReported)
+{
+    TempDatabase database;
+    ErrorLog errors;
+    auto config = oneReader();
+    config.journalMode = "WALL";  // typo: SQLite keeps the current mode
+    config.onError = errors.handler();
+    sp::ConnectionPool pool(database.string(), config);
+    EXPECT_EQ(errors.size(), 1U) << errors.text();
+    EXPECT_NE(errors.text().find("journal_mode"), std::string::npos) << errors.text();
+}
+
+#ifndef NOVAINFRA_SQLITE_POOL_USE_SQLCIPHER
+TEST(SqlitePool, EncryptionKeyWithoutSqlCipherRefusesToOpen)
+{
+    TempDatabase database;
+    auto config = oneReader();
+    config.encryptionKey = "secret";
+    try {
+        sp::ConnectionPool pool(database.string(), config);
+        FAIL() << "opened an unencrypted database with a key";
+    } catch (const sp::SqliteError &error) {
+        EXPECT_EQ(error.code(), SQLITE_MISUSE);
+        EXPECT_EQ(std::string(error.what()).find("secret"), std::string::npos);
+    }
+    EXPECT_FALSE(std::filesystem::exists(database.path()));
+}
+#else
+TEST(SqlitePool, EncryptionKeyEncryptsAndWrongKeyFails)
+{
+    TempDatabase database;
+    auto config = oneReader();
+    config.healthCheckIntervalMs = 0;
+    config.encryptionKey = "correct horse";
+    {
+        sp::ConnectionPool pool(database.string(), config);
+        pool.write().exec("CREATE TABLE secrets(value TEXT)");
+        pool.write().exec("INSERT INTO secrets VALUES('hidden')");
+        EXPECT_EQ(countRows(pool, "secrets"), 1U);
+    }
+    {
+        sp::ConnectionPool pool(database.string(), config);
+        EXPECT_EQ(countRows(pool, "secrets"), 1U);
+    }
+    auto wrong = config;
+    wrong.encryptionKey = "battery staple";
+    try {
+        sp::ConnectionPool pool(database.string(), wrong);
+        FAIL() << "opened with the wrong key";
+    } catch (const sp::SqliteError &error) {
+        EXPECT_EQ(std::string(error.what()).find("battery"), std::string::npos);
+    }
+    auto none = config;
+    none.encryptionKey.clear();
+    EXPECT_THROW(
+        {
+            sp::ConnectionPool pool(database.string(), none);
+            pool.read().query("SELECT * FROM secrets");
+        },
+        sp::SqliteError);
+}
+#endif
 
 }  // namespace

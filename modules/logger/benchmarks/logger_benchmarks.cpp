@@ -1,9 +1,9 @@
-#include <logger/async/async_log_thread_pool.h>
-#include <logger/async/async_logger.h>
-#include <logger/formatters/pattern_formatter.h>
-#include <logger/logger.h>
-#include <logger/log.h>
-#include <logger/sinks/sink.h>
+#include <novainfra/logger/async/async_log_thread_pool.h>
+#include <novainfra/logger/async/async_logger.h>
+#include <novainfra/logger/formatters/pattern_formatter.h>
+#include <novainfra/logger/logger.h>
+#include <novainfra/logger/log.h>
+#include <novainfra/logger/sinks/sink.h>
 
 #include "../../../benchmarks/metrics.h"
 
@@ -89,7 +89,7 @@ void runBenchmark(const std::string &name, novainfra::Uint64 operations, Functio
 double benchmarkFiltered(novainfra::Uint64 operations)
 {
     novainfra::log::Logger logger("filtered");
-    logger.setLevel(novainfra::log::Level::OFF);
+    logger.setLevel(novainfra::log::Level::Off);
     const auto start = Clock::now();
     for (novainfra::Uint64 index = 0; index < operations; ++index) {
         logger.info("value {}", index);
@@ -216,7 +216,7 @@ double benchmarkPatternFormatter(novainfra::Uint64 operations, const std::string
 {
     novainfra::log::formatters::PatternFormatter formatter(pattern);
     novainfra::log::LogMsg message{
-        novainfra::core::now(), novainfra::log::Level::INFO, novainfra::core::threadId(), {}, "benchmark",
+        novainfra::core::now(), novainfra::log::Level::Info, novainfra::core::threadId(), {}, "benchmark",
         "short literal message"};
     std::string output;
     const auto start = Clock::now();

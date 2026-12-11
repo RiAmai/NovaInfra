@@ -1,39 +1,81 @@
 {
-    "version": 3,
+    "version": 6,
+    "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
     "configurePresets": [
         {
-            "name": "linux-ninja-debug",
-            "description": "Compiling and debugging projects using Linux Ninja.",
-            "binaryDir": "${sourceDir}/build/${presetName}",
+            "name": "base",
+            "hidden": true,
             "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "installDir": "${sourceDir}/install/${presetName}",
             "cacheVariables": {
-                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/novainfra",
-                "CMAKE_BUILD_TYPE": "Debug",
-                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "NOVAINFRA_BUILD_TESTS": "ON",
+                "NOVAINFRA_WARNINGS_AS_ERRORS": "ON"
             }
+        },
+        {
+            "name": "linux-ninja-debug",
+            "displayName": "Debug",
+            "inherits": "base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
         },
         {
             "name": "linux-ninja-release",
-            "description": "Compiling a release project using Linux Ninja.",
-            "binaryDir": "${sourceDir}/build/${presetName}",
-            "generator": "Ninja",
-            "cacheVariables": {
-                "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/novainfra",
-                "CMAKE_BUILD_TYPE": "Release",
-                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
-            }
+            "displayName": "Release",
+            "inherits": "base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+        },
+        {
+            "name": "linux-ninja-shared",
+            "displayName": "Release, shared libraries",
+            "inherits": "base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "BUILD_SHARED_LIBS": "ON" }
+        },
+        {
+            "name": "linux-ninja-asan",
+            "displayName": "ASan + UBSan",
+            "inherits": "base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "NOVAINFRA_SANITIZER": "ADDRESS" }
+        },
+        {
+            "name": "linux-ninja-tsan",
+            "displayName": "TSan",
+            "inherits": "base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "NOVAINFRA_SANITIZER": "THREAD" }
+        },
+        {
+            "name": "linux-ninja-offline",
+            "displayName": "Release, no downloads (dependencies must be installed)",
+            "inherits": "base",
+            "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "NOVAINFRA_FETCH_DEPS": "OFF" }
         }
     ],
     "buildPresets": [
+        { "name": "build-linux-ninja-debug", "configurePreset": "linux-ninja-debug" },
+        { "name": "build-linux-ninja-release", "configurePreset": "linux-ninja-release" },
+        { "name": "build-linux-ninja-shared", "configurePreset": "linux-ninja-shared" },
+        { "name": "build-linux-ninja-asan", "configurePreset": "linux-ninja-asan" },
+        { "name": "build-linux-ninja-tsan", "configurePreset": "linux-ninja-tsan" },
+        { "name": "build-linux-ninja-offline", "configurePreset": "linux-ninja-offline" }
+    ],
+    "testPresets": [
         {
-            "name": "build-linux-ninja-debug",
-            "configurePreset": "linux-ninja-debug",
-            "jobs": 3
+            "name": "test-base",
+            "hidden": true,
+            "output": { "outputOnFailure": true },
+            "execution": { "timeout": 300, "jobs": 4 }
         },
+        { "name": "test-linux-ninja-debug", "inherits": "test-base", "configurePreset": "linux-ninja-debug" },
+        { "name": "test-linux-ninja-release", "inherits": "test-base", "configurePreset": "linux-ninja-release" },
+        { "name": "test-linux-ninja-shared", "inherits": "test-base", "configurePreset": "linux-ninja-shared" },
+        { "name": "test-linux-ninja-asan", "inherits": "test-base", "configurePreset": "linux-ninja-asan" },
         {
-            "name": "build-linux-ninja-release",
-            "configurePreset": "linux-ninja-release",
-            "jobs": 3
-        }
+            "name": "test-linux-ninja-tsan",
+            "inherits": "test-base",
+            "configurePreset": "linux-ninja-tsan",
+            "environment": { "TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1" }
+        },
+        { "name": "test-linux-ninja-offline", "inherits": "test-base", "configurePreset": "linux-ninja-offline" }
     ]
 }

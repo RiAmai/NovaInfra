@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include <core/os_utils.h>
+#include <novainfra/core/os_utils.h>
 #include <thread>
 #include <set>
 #include <fstream>

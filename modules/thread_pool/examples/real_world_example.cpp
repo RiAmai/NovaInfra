@@ -1,4 +1,4 @@
-#include <thread_pool/thread_pool.h>
+#include <novainfra/thread_pool/thread_pool.h>
 
 #include <algorithm>
 #include <chrono>
@@ -31,7 +31,7 @@ struct Image {
         std::mt19937 rng(imageId);
         std::uniform_int_distribution<int> dist(0, 255);
         for (auto &pixel : pixels) {
-            pixel = dist(rng);
+            pixel = static_cast<unsigned char>(dist(rng));
         }
     }
 };
@@ -44,7 +44,7 @@ Image resizeImage(const Image &img, int newWidth, int newHeight)
     return resized;
 }
 
-Image applyFilter(const Image &img, const std::string &filterName)
+Image applyFilter(const Image &img, [[maybe_unused]] const std::string &filterName)
 {
     std::this_thread::sleep_for(std::chrono::milliseconds(30));  // Simulate processing
     Image filtered = img;
@@ -146,7 +146,7 @@ std::vector<LogEntry> parseLogFile(int fileId)
 LogStats analyzeLogEntries(const std::vector<LogEntry> &entries)
 {
     LogStats stats;
-    stats.totalLines = entries.size();
+    stats.totalLines = static_cast<int>(entries.size());
 
     for (const auto &entry : entries) {
         if (entry.level == "ERROR") {
@@ -278,7 +278,7 @@ void demonstrateWebServerSimulation()
 
     // Calculate statistics
     int totalProcessingTime = std::accumulate(processingTimes.begin(), processingTimes.end(), 0);
-    int avgProcessingTime = totalProcessingTime / processingTimes.size();
+    int avgProcessingTime = totalProcessingTime / static_cast<int>(processingTimes.size());
     int maxProcessingTime = *std::max_element(processingTimes.begin(), processingTimes.end());
     int minProcessingTime = *std::min_element(processingTimes.begin(), processingTimes.end());
 

@@ -1,7 +1,8 @@
-#include <config/config.h>
+#include <novainfra/config/config.h>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -11,8 +12,10 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 std::filesystem::path temporaryFile(const char *name, const char *contents)
@@ -133,8 +136,9 @@ void exerciseConcurrentStops(bool restart)
     EXPECT_EQ(secondBlocked, std::future_status::timeout);
     EXPECT_TRUE(restartCompleted);
     EXPECT_TRUE(restartSucceeded);
-    if (restart)
+    if (restart) {
         EXPECT_TRUE(restartRejected);
+    }
     ASSERT_EQ(firstCompleted, std::future_status::ready);
     ASSERT_EQ(secondCompleted, std::future_status::ready);
     ASSERT_TRUE(manager.startWatching(options));
@@ -187,9 +191,9 @@ TEST(Config, LoadsDefaultsAndCommandLineOverrides)
 
 TEST(Config, LoadsEnvironmentAndAppliesSourcePrecedence)
 {
-    EnvironmentVariable port("NOVAINFRA_CONFIG_TEST_SERVER_PORT", "9090");
-    EnvironmentVariable host("NOVAINFRA_CONFIG_TEST_SERVER_HOST", "environment");
-    EnvironmentVariable tls("NOVAINFRA_CONFIG_TEST_SERVER_TLS", "on");
+    EnvironmentVariable port("NOVAINFRA_CONFIG_TEST_SERVER__PORT", "9090");
+    EnvironmentVariable host("NOVAINFRA_CONFIG_TEST_SERVER__HOST", "environment");
+    EnvironmentVariable tls("NOVAINFRA_CONFIG_TEST_SERVER__TLS", "on");
     const auto path =
         temporaryFile("novainfra-config-env.toml", "[server]\nport = 1234\nhost = \"file\"\ntls = false\n");
     novainfra::config::Schema schema;
@@ -212,23 +216,32 @@ TEST(Config, LoadsEnvironmentAndAppliesSourcePrecedence)
 
 TEST(Config, ReportsInvalidEnvironmentValue)
 {
-    EnvironmentVariable port("NOVAINFRA_CONFIG_TEST_SERVER_PORT", "not-a-number");
+    EnvironmentVariable port("NOVAINFRA_CONFIG_TEST_SERVER__PORT", "not-a-number");
     novainfra::config::Schema schema;
     schema.required<std::int64_t>("server.port");
 
     auto result = novainfra::config::ConfigManager::load(std::move(schema), {}, "NOVAINFRA_CONFIG_TEST_");
     ASSERT_FALSE(result);
     ASSERT_FALSE(result.error().diagnostics.empty());
-    EXPECT_EQ(result.error().diagnostics.front().code, novainfra::config::ErrorCode::TYPE_MISMATCH);
+    const auto &first = result.error().diagnostics.front();
+    EXPECT_EQ(first.code, novainfra::config::ErrorCode::TYPE_MISMATCH);
+    EXPECT_EQ(first.key, "server.port");
+    EXPECT_EQ(first.source, "environment variable NOVAINFRA_CONFIG_TEST_SERVER__PORT");
+    EXPECT_EQ(result.error().message().find("not-a-number"), std::string::npos);
 }
 
-TEST(Config, ValidatesUnknownEnvironmentKeys)
+TEST(Config, IgnoresUnknownEnvironmentKeysWithWarning)
 {
-    EnvironmentVariable plugin("NOVAINFRA_CONFIG_TEST_PLUGIN_ENABLED", "yes");
+    EnvironmentVariable plugin("NOVAINFRA_CONFIG_TEST_PLUGIN__ENABLED", "yes");
     novainfra::config::Schema strict;
-    auto rejected = novainfra::config::ConfigManager::load(strict, {}, "NOVAINFRA_CONFIG_TEST_");
-    ASSERT_FALSE(rejected);
-    EXPECT_EQ(rejected.error().diagnostics.front().code, novainfra::config::ErrorCode::UNKNOWN_KEY);
+    auto ignored = novainfra::config::ConfigManager::load(strict, {}, "NOVAINFRA_CONFIG_TEST_");
+    ASSERT_TRUE(ignored) << ignored.error().message();
+    const auto snapshot = ignored.value().snapshot();
+    EXPECT_FALSE(snapshot.contains("plugin.enabled"));
+    ASSERT_EQ(snapshot.warnings().size(), 1u);
+    EXPECT_EQ(snapshot.warnings().front().severity, novainfra::config::Severity::WARNING);
+    EXPECT_EQ(snapshot.warnings().front().code, novainfra::config::ErrorCode::UNKNOWN_KEY);
+    EXPECT_EQ(snapshot.warnings().front().key, "plugin.enabled");
 
     novainfra::config::Schema permissive;
     permissive.allowUnknown("plugin");
@@ -236,11 +249,12 @@ TEST(Config, ValidatesUnknownEnvironmentKeys)
         novainfra::config::ConfigManager::load(std::move(permissive), {}, "NOVAINFRA_CONFIG_TEST_");
     ASSERT_TRUE(allowed) << allowed.error().message();
     EXPECT_EQ(allowed.value().snapshot().get<std::string>("plugin.enabled").value(), "yes");
+    EXPECT_TRUE(allowed.value().snapshot().warnings().empty());
 }
 
 TEST(Config, ReloadReadsUpdatedEnvironmentAndPreservesSnapshotOnFailure)
 {
-    EnvironmentVariable port("NOVAINFRA_CONFIG_TEST_SERVER_PORT", "1000");
+    EnvironmentVariable port("NOVAINFRA_CONFIG_TEST_SERVER__PORT", "1000");
     novainfra::config::Schema schema;
     schema.required<std::int64_t>("server.port");
     auto loaded = novainfra::config::ConfigManager::load(std::move(schema), {}, "NOVAINFRA_CONFIG_TEST_");
@@ -562,7 +576,8 @@ TEST(Config, SerializesEscapedKeysAndStringControlCharacters)
     Value value(Value::Object{
         {"a\"b", Value(std::string("x\\\n\t\r\b\f\x01", 8))}
     });
-    EXPECT_EQ(value.toString(), "{\"a\\\"b\":\"x\\\\\\n\\t\\r\\b\\f\\u0001\"}");
+    EXPECT_EQ(value.toString(false), "{\"a\\\"b\":\"x\\\\\\n\\t\\r\\b\\f\\u0001\"}");
+    EXPECT_EQ(value.toString(), "{\"a\\\"b\":\"<redacted>\"}");
 }
 
 TEST(Config, TomlNonnegativeIntegerSupportsUnsignedSchema)
@@ -637,18 +652,18 @@ TEST(Config, DefaultDoesNotReplaceNonObjectParents)
             Value root(Value::Object{
                 {"server", parent}
             });
-            const auto before = root.toString();
+            const auto before = root.toString(false);
             auto result = schema.validate(root);
             ASSERT_FALSE(result) << path;
             EXPECT_EQ(result.error().diagnostics.front().code, ErrorCode::TYPE_MISMATCH);
-            EXPECT_EQ(root.toString(), before);
+            EXPECT_EQ(root.toString(false), before);
         }
     }
     Schema schema;
     schema.optional<std::int64_t>("server.port", 8080);
     Value root("broken");
     EXPECT_FALSE(schema.validate(root));
-    EXPECT_EQ(root.toString(), "\"broken\"");
+    EXPECT_EQ(root.toString(false), "\"broken\"");
 }
 
 TEST(Config, RedactsLiteralDottedSecretKeysAlongsideNestedKeys)
@@ -656,8 +671,10 @@ TEST(Config, RedactsLiteralDottedSecretKeysAlongsideNestedKeys)
     using namespace novainfra::config;
     const auto path = temporaryFile("novainfra-literal-secret.toml",
                                     "\"credentials.pin\" = 112233\n"
-                                    "[credentials]\npin = 445566\n\"token.code\" = 778899\n");
+                                    "[credentials]\n\"token.code\" = 778899\n"
+                                    "[other]\npin = 445566\n");
     Schema schema;
+    schema.optional<std::int64_t>("other.pin", 0, {}, true);
     schema.optional<std::int64_t>("credentials.pin", 0, {}, true);
     schema.optional<std::int64_t>("credentials.token.code", 0, {}, true);
     auto loaded = ConfigManager::load(std::move(schema), {
@@ -747,4 +764,281 @@ TEST(Config, FloatingConversionRejectsOverflowAndNonFiniteValues)
         {"value", Value(std::numeric_limits<std::uint64_t>::max())}
     }));
     EXPECT_TRUE(integer.get<float>("value"));
+}
+
+namespace {
+bool hasDiagnostic(const std::vector<novainfra::config::Diagnostic> &diagnostics,
+                   novainfra::config::ErrorCode code, const std::string &key)
+{
+    return std::any_of(diagnostics.begin(), diagnostics.end(),
+                       [&](const auto &item) { return item.code == code && item.key == key; });
+}
+}  // namespace
+
+TEST(Config, EnvironmentDoubleUnderscoreSeparatesLevels)
+{
+    using namespace novainfra::config;
+    EnvironmentVariable pool("NOVAINFRA_CONFIG_TEST_DATABASE__POOL_SIZE", "16");
+    EnvironmentVariable timeout("NOVAINFRA_CONFIG_TEST_REQUEST_TIMEOUT", "2.5");
+    EnvironmentVariable nested("NOVAINFRA_CONFIG_TEST_A__B__C_D", "deep");
+    Schema schema;
+    schema.optional<std::int64_t>("database.pool_size", 4);
+    schema.optional<double>("request_timeout", 1.0);
+    schema.optional<std::string>("a.b.c_d", "");
+    auto loaded = ConfigManager::load(std::move(schema), {}, "NOVAINFRA_CONFIG_TEST_");
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    const auto snapshot = loaded.value().snapshot();
+    EXPECT_EQ(snapshot.get<int>("database.pool_size").value(), 16);
+    EXPECT_EQ(snapshot.get<double>("request_timeout").value(), 2.5);
+    EXPECT_EQ(snapshot.get<std::string>("a.b.c_d").value(), "deep");
+    EXPECT_TRUE(snapshot.warnings().empty());
+}
+
+TEST(Config, EnvironmentServiceLinkVariablesDoNotBreakLoadOrReload)
+{
+    using namespace novainfra::config;
+    // Kubernetes injects <SERVICE>_PORT=tcp://... for every service in the namespace.
+    EnvironmentVariable link("NOVAINFRA_CONFIG_TEST_PORT", "tcp://10.0.0.1:8080");
+    EnvironmentVariable linkProto("NOVAINFRA_CONFIG_TEST_PORT_8080_TCP_PROTO", "tcp");
+    EnvironmentVariable empty("NOVAINFRA_CONFIG_TEST_", "x");
+    EnvironmentVariable malformed("NOVAINFRA_CONFIG_TEST___LEADING", "x");
+    EnvironmentVariable port("NOVAINFRA_CONFIG_TEST_SERVER__PORT", "9090");
+    Schema schema;
+    schema.required<std::int64_t>("server.port");
+    auto loaded = ConfigManager::load(std::move(schema), {}, "NOVAINFRA_CONFIG_TEST_");
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    auto manager = std::move(loaded.value());
+    EXPECT_EQ(manager.snapshot().get<int>("server.port").value(), 9090);
+    const auto snapshot = manager.snapshot();
+    const auto &warnings = snapshot.warnings();
+    EXPECT_EQ(warnings.size(), 4u);
+    EXPECT_TRUE(hasDiagnostic(warnings, ErrorCode::UNKNOWN_KEY, "port"));
+    EXPECT_TRUE(hasDiagnostic(warnings, ErrorCode::UNKNOWN_KEY, "port_8080_tcp_proto"));
+    EXPECT_TRUE(hasDiagnostic(warnings, ErrorCode::INVALID_VALUE, ""));
+    EXPECT_TRUE(hasDiagnostic(warnings, ErrorCode::INVALID_VALUE, ".leading"));
+    for (const auto &warning : warnings) {
+        EXPECT_EQ(warning.severity, Severity::WARNING);
+        // Diagnostics name the variable but never echo its value.
+        EXPECT_EQ(warning.message.find("tcp://"), std::string::npos);
+    }
+    port.set("9091");
+    ASSERT_TRUE(manager.reload());
+    EXPECT_EQ(manager.snapshot().get<int>("server.port").value(), 9091);
+}
+
+TEST(Config, LegacySingleUnderscoreVariableIsIgnoredWithHint)
+{
+    using namespace novainfra::config;
+    EnvironmentVariable legacy("NOVAINFRA_CONFIG_TEST_SERVER_PORT", "9090");
+    Schema schema;
+    schema.required<std::int64_t>("server.port");
+    auto rejected = ConfigManager::load(schema, {}, "NOVAINFRA_CONFIG_TEST_");
+    ASSERT_FALSE(rejected);
+    // The error explains itself: the missing key comes first, then the warning that
+    // names the 0.2 spelling of the ignored variable.
+    const auto &diagnostics = rejected.error().diagnostics;
+    ASSERT_EQ(diagnostics.size(), 2u);
+    EXPECT_EQ(diagnostics[0].code, ErrorCode::MISSING_REQUIRED);
+    EXPECT_EQ(diagnostics[1].severity, Severity::WARNING);
+    EXPECT_EQ(diagnostics[1].key, "server_port");
+    EXPECT_NE(diagnostics[1].message.find("NOVAINFRA_CONFIG_TEST_SERVER__PORT"), std::string::npos);
+    EXPECT_NE(rejected.error().message().find("[Config Warning - Unknown Key] environment variable "
+                                              "NOVAINFRA_CONFIG_TEST_SERVER_PORT: 'server_port'"),
+              std::string::npos);
+}
+
+TEST(Config, EnvironmentKeysThatCollideOrOverlapAreRejected)
+{
+    using namespace novainfra::config;
+    {
+        EnvironmentVariable upper("NOVAINFRA_CONFIG_TEST_SERVER__PORT", "1");
+        EnvironmentVariable lower("NOVAINFRA_CONFIG_TEST_server__port", "2");
+        Schema schema;
+        schema.required<std::int64_t>("server.port");
+        auto loaded = ConfigManager::load(std::move(schema), {}, "NOVAINFRA_CONFIG_TEST_");
+        ASSERT_FALSE(loaded);
+        EXPECT_TRUE(hasDiagnostic(loaded.error().diagnostics, ErrorCode::DUPLICATE_KEY, "server.port"));
+    }
+    {
+        EnvironmentVariable parent("NOVAINFRA_CONFIG_TEST_PLUGIN", "whole");
+        EnvironmentVariable child("NOVAINFRA_CONFIG_TEST_PLUGIN__NAME", "part");
+        Schema schema;
+        schema.required<Value>("plugin");
+        auto loaded = ConfigManager::load(std::move(schema), {}, "NOVAINFRA_CONFIG_TEST_");
+        ASSERT_FALSE(loaded);
+        EXPECT_TRUE(hasDiagnostic(loaded.error().diagnostics, ErrorCode::DUPLICATE_KEY, "plugin.name"));
+    }
+}
+
+TEST(Config, WatcherReusesEnvironmentCapturedByLoadOrReload)
+{
+    using namespace novainfra::config;
+    EnvironmentVariable port("NOVAINFRA_CONFIG_TEST_SERVER__PORT", "1000");
+    const auto path = temporaryFile("novainfra-config-watch-env.toml", "value = 1\n");
+    Schema schema;
+    schema.required<std::int64_t>("value");
+    schema.required<std::int64_t>("server.port");
+    auto loaded = ConfigManager::load(std::move(schema), {{path, true}}, "NOVAINFRA_CONFIG_TEST_");
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    auto manager = std::move(loaded.value());
+    port.set("2000");
+    ASSERT_TRUE(manager.startWatching({std::chrono::milliseconds(10), std::chrono::milliseconds(0)}));
+    replaceFile(path, "value = 2\n");
+    EXPECT_TRUE(waitUntil([&] { return manager.snapshot().get<int>("value").value() == 2; }));
+    manager.stopWatching();
+    // The watcher does not read environ (that races with setenv); reload() does.
+    EXPECT_EQ(manager.snapshot().get<int>("server.port").value(), 1000);
+    ASSERT_TRUE(manager.reload());
+    EXPECT_EQ(manager.snapshot().get<int>("server.port").value(), 2000);
+    std::filesystem::remove(path);
+}
+
+TEST(Config, TomlDatesAndTimesBecomeRfc3339Strings)
+{
+    using namespace novainfra::config;
+    const auto path = temporaryFile("novainfra-config-dates.toml",
+                                    "date = 1979-05-27\n"
+                                    "time = 07:32:00.5\n"
+                                    "local = 1979-05-27T07:32:00\n"
+                                    "offset = 1979-05-27T00:32:00.999999-07:00\n"
+                                    "list = [1979-05-27]\n");
+    Schema schema;
+    schema.required<std::string>("date");
+    schema.required<std::string>("time");
+    schema.required<std::string>("local");
+    schema.required<std::string>("offset");
+    schema.required<Value>("list");
+    auto loaded = ConfigManager::load(std::move(schema), {{path, true}});
+    std::filesystem::remove(path);
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    const auto snapshot = loaded.value().snapshot();
+    EXPECT_EQ(snapshot.get<std::string>("date").value(), "1979-05-27");
+    EXPECT_EQ(snapshot.get<std::string>("time").value(), "07:32:00.5");
+    EXPECT_EQ(snapshot.get<std::string>("local").value(), "1979-05-27T07:32:00");
+    EXPECT_EQ(snapshot.get<std::string>("offset").value(), "1979-05-27T00:32:00.999999-07:00");
+    EXPECT_EQ(snapshot.find("list")->toString(false), "[\"1979-05-27\"]");
+}
+
+TEST(Config, TomlLiteralDottedKeysExpandAndConflictsAreDuplicateKeys)
+{
+    using namespace novainfra::config;
+    Schema schema;
+    schema.optional<std::int64_t>("server.port", 80);
+    schema.optional<std::string>("server.host", "localhost");
+    const auto expanded = temporaryFile("novainfra-config-literal.toml",
+                                        "\"server.port\" = 8080\n[server]\nhost = \"example\"\n");
+    auto loaded = ConfigManager::load(schema, {{expanded, true}});
+    std::filesystem::remove(expanded);
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    EXPECT_EQ(loaded.value().snapshot().get<int>("server.port").value(), 8080);
+    EXPECT_EQ(loaded.value().snapshot().get<std::string>("server.host").value(), "example");
+
+    const auto conflicting = temporaryFile("novainfra-config-literal-conflict.toml",
+                                           "\"server.port\" = 8080\n[server]\nport = 9090\n");
+    auto rejected = ConfigManager::load(schema, {{conflicting, true}});
+    std::filesystem::remove(conflicting);
+    ASSERT_FALSE(rejected);
+    const auto &diagnostic = rejected.error().diagnostics.front();
+    EXPECT_EQ(diagnostic.code, ErrorCode::DUPLICATE_KEY);
+    EXPECT_EQ(diagnostic.key, "server.port");
+    EXPECT_GT(diagnostic.line, 0u);
+
+    const auto scalarParent =
+        temporaryFile("novainfra-config-literal-parent.toml", "server = 1\n\"server.port\" = 8080\n");
+    auto parent = ConfigManager::load(schema, {{scalarParent, true}});
+    std::filesystem::remove(scalarParent);
+    ASSERT_FALSE(parent);
+    EXPECT_EQ(parent.error().diagnostics.front().code, ErrorCode::DUPLICATE_KEY);
+
+    const auto emptySegment = temporaryFile("novainfra-config-empty-segment.toml", "\"server..port\" = 1\n");
+    auto invalid = ConfigManager::load(schema, {{emptySegment, true}});
+    std::filesystem::remove(emptySegment);
+    ASSERT_FALSE(invalid);
+    EXPECT_EQ(invalid.error().diagnostics.front().code, ErrorCode::INVALID_VALUE);
+}
+
+TEST(Config, SchemaReportsKeysDeclaredTwice)
+{
+    using namespace novainfra::config;
+    Schema schema;
+    schema.optional<std::int64_t>("server.port", 80);
+    schema.optional<std::string>("server.port", "80");
+    schema.optional<bool>("server.port", true);
+    Value root(Value::Object{});
+    auto result = schema.validate(root);
+    ASSERT_FALSE(result);
+    ASSERT_EQ(result.error().diagnostics.size(), 1u);
+    EXPECT_EQ(result.error().diagnostics.front().code, ErrorCode::DUPLICATE_KEY);
+    EXPECT_EQ(result.error().diagnostics.front().key, "server.port");
+}
+
+TEST(Config, WatcherRetriesFailedReloadWithoutNewModification)
+{
+    using namespace novainfra::config;
+    const auto path = temporaryFile("novainfra-config-retry.toml", "value = 1\n");
+    std::atomic<bool> rejectTwo{true};
+    Schema schema;
+    schema.required<std::int64_t>("value", {}, false, [&](const Value &value) -> std::optional<std::string> {
+        if (std::get<std::int64_t>(value.storage()) == 2 && rejectTwo.load())
+            return std::string("not ready");
+        return std::nullopt;
+    });
+    auto loaded = ConfigManager::load(std::move(schema), {{path, true}});
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    auto manager = std::move(loaded.value());
+    std::atomic<int> failures{0};
+    std::atomic<int> successes{0};
+    ASSERT_TRUE(manager.startWatching({std::chrono::milliseconds(10), std::chrono::milliseconds(0)},
+                                      [&](const Snapshot &, const Error *error) {
+                                          (error ? failures : successes).fetch_add(1);
+                                      }));
+    replaceFile(path, "value = 2\n");
+    ASSERT_TRUE(waitUntil([&] { return failures.load() == 1; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    // Retries that fail again for unchanged files are not reported again.
+    EXPECT_EQ(failures.load(), 1);
+    EXPECT_EQ(manager.snapshot().get<int>("value").value(), 1);
+    // The file does not change again, but the next retry succeeds.
+    rejectTwo.store(false);
+    EXPECT_TRUE(waitUntil([&] { return manager.snapshot().get<int>("value").value() == 2; }));
+    EXPECT_TRUE(waitUntil([&] { return successes.load() == 1; }));
+    manager.stopWatching();
+    std::filesystem::remove(path);
+}
+
+TEST(Config, WatcherDetectsSizeChangeWithinOneTimestampTick)
+{
+    using namespace novainfra::config;
+    const auto path = temporaryFile("novainfra-config-size.toml", "value = 1\n");
+    Schema schema;
+    schema.required<std::int64_t>("value");
+    auto loaded = ConfigManager::load(std::move(schema), {{path, true}});
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    auto manager = std::move(loaded.value());
+    const auto time = std::filesystem::last_write_time(path);
+    ASSERT_TRUE(manager.startWatching({std::chrono::milliseconds(10), std::chrono::milliseconds(0)}));
+    {
+        std::ofstream out(path, std::ios::trunc);
+        out << "value = 22\n";
+    }
+    std::filesystem::last_write_time(path, time);
+    EXPECT_TRUE(waitUntil([&] { return manager.snapshot().get<int>("value").value() == 22; }));
+    manager.stopWatching();
+    std::filesystem::remove(path);
+}
+
+TEST(Config, LookupAcceptsStringViewAndSkipsEmptySegments)
+{
+    using namespace novainfra::config;
+    Value root(Value::Object{});
+    root["server.http.port"] = Value(std::int64_t(8080));
+    const std::string_view path("server.http.port.extra", 16);
+    EXPECT_EQ(std::get<std::int64_t>(root.at(path).storage()), 8080);
+    EXPECT_EQ(root.find("server..http.port."), root.find("server.http.port"));
+    EXPECT_EQ(root.find("server.http.port.more"), nullptr);
+    EXPECT_EQ(root.find(""), &root);
+    Snapshot snapshot(root);
+    EXPECT_EQ(snapshot.get<int>(path).value(), 8080);
+    EXPECT_EQ(snapshot.get<int>(std::string_view("server.missing")).error().diagnostics.front().key,
+              "server.missing");
 }

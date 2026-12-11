@@ -1,4 +1,4 @@
-#include <core/mpmc_blocking_queue.h>
+#include <novainfra/core/mpmc_blocking_queue.h>
 
 #include <gtest/gtest.h>
 
@@ -204,7 +204,8 @@ TEST(MpmcBlockingQueue, MoveSemantics)
 TEST(MpmcBlockingQueue, InvalidCapacity)
 {
     EXPECT_THROW(MpmcBlockingQueue<int>(0), std::invalid_argument);
-    EXPECT_THROW(MpmcBlockingQueue<int>(std::numeric_limits<size_t>::max()), std::invalid_argument);
+    // Extra parentheses: without them Clang parses the statement as a declaration.
+    EXPECT_THROW((MpmcBlockingQueue<int>(std::numeric_limits<size_t>::max())), std::invalid_argument);
 }
 
 #endif

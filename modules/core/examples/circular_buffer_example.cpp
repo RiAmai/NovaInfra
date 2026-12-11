@@ -1,4 +1,4 @@
-#include <core/circular_queue.h>
+#include <novainfra/core/circular_queue.h>
 
 #include <iostream>
 #include <string>
@@ -69,7 +69,7 @@ int main()
             for (size_t i = 0; i < temperatureReadings.size(); ++i) {
                 sum += temperatureReadings.at(i);
             }
-            double avg = sum / temperatureReadings.size();
+            double avg = sum / static_cast<double>(temperatureReadings.size());
             std::cout << " | Rolling avg (last 10): " << avg << "°C";
         }
         std::cout << "\n";

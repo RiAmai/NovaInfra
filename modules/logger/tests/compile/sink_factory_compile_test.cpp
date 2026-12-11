@@ -1,8 +1,8 @@
-#include <logger/factories/async_factory.h>
-#include <logger/factories/sink_factories.h>
-#include <logger/sinks/basic_file_sink.h>
-#include <logger/sinks/console_sink.h>
-#include <logger/sinks/rotating_file_sink.h>
+#include <novainfra/logger/factories/async_factory.h>
+#include <novainfra/logger/factories/sink_factories.h>
+#include <novainfra/logger/sinks/basic_file_sink.h>
+#include <novainfra/logger/sinks/console_sink.h>
+#include <novainfra/logger/sinks/rotating_file_sink.h>
 
 int main()
 {
