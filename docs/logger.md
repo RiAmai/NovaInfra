@@ -537,7 +537,10 @@ asyncLogger->configureSinks([](const std::vector<novainfra::log::sinks::SinkPtr>
 
 Do not call methods of an AsyncLogger's sinks directly from other threads; with an `St` sink that is a data
 race. Registry global configuration such as `novainfra::log::setPattern()` also reaches asynchronous
-loggers through control messages.
+loggers through control messages. If `setFormatter()` / `configureSinks()` is called while the worker pool is
+shutting down (after the last `shared_ptr<AsyncLogThreadPool>` is released but before worker threads finish
+joining), the update is skipped and reported to the logger's error handler instead of racing with the active
+worker. Strict ordering between control messages and log messages requires a single worker.
 
 ### Worker count and sink safety
 

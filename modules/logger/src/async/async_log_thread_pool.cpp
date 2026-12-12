@@ -42,6 +42,7 @@ AsyncLogThreadPool::AsyncLogThreadPool(std::size_t queueMaxItems, std::size_t th
                 worker.join();
             }
         }
+        workersStopped_->store(true, std::memory_order_release);
         NOVAINFRA_RETHROW_CURRENT();
     })
 }
@@ -74,6 +75,7 @@ AsyncLogThreadPool::~AsyncLogThreadPool() NOVAINFRA_NOEXCEPT
         }
     }
     flushRegisteredLoggers();
+    workersStopped_->store(true, std::memory_order_release);
 }
 
 std::size_t AsyncLogThreadPool::overrunCounter()
@@ -104,7 +106,13 @@ std::size_t AsyncLogThreadPool::queueSize()
 void AsyncLogThreadPool::postLog(std::shared_ptr<AsyncLogger> &&logger, const detail::LogMsg &msg,
                                  AsyncOverflowPolicy policy)
 {
-    postAsyncMsg(detail::AsyncLogMsg(std::move(logger), detail::AsyncMsgType::LOG, msg), policy);
+    detail::LogMsg ownedNameMsg = msg;
+    if (logger && msg.loggerName == logger->name()) {
+        // Rebind to logger->name() (kept alive by loggerPtr) so backtrace replays
+        // whose LogMsgBuffer::loggerName points into a transient buffer do not dangle.
+        ownedNameMsg.loggerName = logger->name();
+    }
+    postAsyncMsg(detail::AsyncLogMsg(std::move(logger), detail::AsyncMsgType::LOG, ownedNameMsg), policy);
 }
 
 void AsyncLogThreadPool::postFlush(std::shared_ptr<AsyncLogger> &&logger)

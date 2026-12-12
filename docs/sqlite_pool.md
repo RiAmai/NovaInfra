@@ -275,7 +275,8 @@ auto latest = pool.lastHealthCheck();
 
 `HealthCheckResult` contains `checked`, `healthy`, `replaced`, `failed` and `skippedBusy`. Health checks skip readers that are in use,
 and never preempt the writer while it is writing. A failed connection is closed and rebuilt with the original configuration; a slot that cannot be rebuilt is
-retried in later checks. `lastHealthCheck()` keeps only the most recent round, so monitoring should use the cumulative `healthCheckTotals()`. A background check that
+retried in later checks. When background health checks are disabled (`healthCheckIntervalMs == 0`) and no healthy or in-use connection remains, `read()` / `write()`
+throw `SqliteError(SQLITE_CANTOPEN)` immediately instead of waiting forever until a manual `checkHealth()` rebuilds the pool. `lastHealthCheck()` keeps only the most recent round, so monitoring should use the cumulative `healthCheckTotals()`. A background check that
 cannot rebuild a connection also reports it through `onError`.
 
 If you do not need background monitoring, set:

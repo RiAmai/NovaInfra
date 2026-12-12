@@ -233,3 +233,15 @@ TEST(CircularQueue, RejectsCapacityOverflow)
     EXPECT_THROW((CircularQueue<int>(std::numeric_limits<std::size_t>::max())), std::length_error);
 }
 #endif
+
+TEST(CircularQueue, SelfMoveAssignmentPreservesState)
+{
+    CircularQueue<int> q(3);
+    q.pushBack(10);
+    q.pushBack(20);
+    auto &alias = q;
+    q = std::move(alias);
+    EXPECT_EQ(q.size(), 2u);
+    EXPECT_EQ(q.front(), 10);
+    EXPECT_EQ(q.at(1), 20);
+}

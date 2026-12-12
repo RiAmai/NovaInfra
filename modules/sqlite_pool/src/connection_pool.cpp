@@ -130,6 +130,7 @@ ConnectionPool::ConnectionPool(const std::string &path, PoolOptions config)
     }
 #endif
     state_->onError = config_.onError;
+    state_->autoHealthCheck = config_.healthCheckIntervalMs != 0;
     NOVAINFRA_TRY
     {
         state_->writeDb = openDb(false);
@@ -271,12 +272,18 @@ sqlite3 *acquireWriter(PoolState &state, std::chrono::milliseconds timeout, bool
                                     SQLITE_MISUSE));
     }
     const auto available = [&state] { return !state.writeBusy && state.writeDb != nullptr; };
+    const auto dead = [&state] { return !state.autoHealthCheck && !state.writeBusy && state.writeDb == nullptr; };
     if (!wait) {
         if (!available()) {
             return nullptr;
         }
-    } else if (!Deadline(timeout).wait(state.writeCv, lock, available)) {
-        return nullptr;
+    } else {
+        if (!Deadline(timeout).wait(state.writeCv, lock, [&] { return available() || dead(); })) {
+            return nullptr;
+        }
+        if (dead()) {
+            NOVAINFRA_THROW(SqliteError("write: no healthy write connection available", SQLITE_CANTOPEN));
+        }
     }
     state.writeBusy = true;
     state.writeOwner = std::this_thread::get_id();
@@ -302,12 +309,28 @@ ReaderSlot acquireReader(PoolState &state, std::chrono::milliseconds timeout, bo
         }
         return false;
     };
+    const auto allDead = [&state] {
+        if (state.autoHealthCheck) {
+            return false;
+        }
+        for (Size i = 0; i < state.readBusy.size(); ++i) {
+            if (state.readBusy[i] || state.readDbs[i] != nullptr) {
+                return false;
+            }
+        }
+        return true;
+    };
     if (!wait) {
         if (!available()) {
             return {};
         }
-    } else if (!Deadline(timeout).wait(state.slotCv, lock, available)) {
-        return {};
+    } else {
+        if (!Deadline(timeout).wait(state.slotCv, lock, [&] { return available() || allDead(); })) {
+            return {};
+        }
+        if (allDead()) {
+            NOVAINFRA_THROW(SqliteError("read: no healthy read connection available", SQLITE_CANTOPEN));
+        }
     }
     state.readBusy[slot.index] = true;
     return slot;
@@ -421,7 +444,10 @@ bool ConnectionPool::probe(sqlite3 *db) const
 
 HealthCheckResult ConnectionPool::checkHealth()
 {
-    std::lock_guard<std::mutex> runLock(healthMtx_);
+    // Serialize concurrent health checks without holding healthMtx_ across slow
+    // I/O or onPostOpen(), so lastHealthCheck()/healthCheckTotals()/destructor
+    // never block or deadlock on an in-flight check.
+    std::lock_guard<std::mutex> runLock(healthRunMtx_);
     HealthCheckResult result;
 
     // Reserve one idle slot at a time. Probe/open/onPostOpen can be slow and
@@ -468,6 +494,8 @@ HealthCheckResult ConnectionPool::checkHealth()
         }
         if (db != nullptr) {
             state_->slotCv.notify_one();
+        } else {
+            state_->slotCv.notify_all();
         }
     }
 
@@ -518,15 +546,20 @@ HealthCheckResult ConnectionPool::checkHealth()
         }
         if (writer != nullptr) {
             state_->writeCv.notify_one();
+        } else {
+            state_->writeCv.notify_all();
         }
     }
 
-    lastHealthResult_ = result;
-    healthTotals_.checked += result.checked;
-    healthTotals_.healthy += result.healthy;
-    healthTotals_.replaced += result.replaced;
-    healthTotals_.failed += result.failed;
-    healthTotals_.skippedBusy += result.skippedBusy;
+    {
+        std::lock_guard<std::mutex> statsLock(healthMtx_);
+        lastHealthResult_ = result;
+        healthTotals_.checked += result.checked;
+        healthTotals_.healthy += result.healthy;
+        healthTotals_.replaced += result.replaced;
+        healthTotals_.failed += result.failed;
+        healthTotals_.skippedBusy += result.skippedBusy;
+    }
     return result;
 }
 
@@ -612,11 +645,19 @@ void ConnectionPool::stopMaintenanceThread() NOVAINFRA_NOEXCEPT
 void ConnectionPool::integrityCheck()
 {
     auto rows = read().query("PRAGMA integrity_check;");
-    if (rows.size() != 1 || rows[0].at("integrity_check") != "ok") {
+    const auto rowValue = [](const Row &row) -> std::string {
+        const auto it = row.find("integrity_check");
+        if (it != row.end()) {
+            return it->second;
+        }
+        return row.empty() ? std::string{} : row.begin()->second;
+    };
+    if (rows.size() != 1 || rowValue(rows[0]) != "ok") {
         std::ostringstream oss;
         oss << "integrity_check failed:";
-        for (const auto &row : rows)
-            oss << " " << row.at("integrity_check");
+        for (const auto &row : rows) {
+            oss << " " << rowValue(row);
+        }
         NOVAINFRA_THROW(SqliteError(oss.str()));
     }
 }
@@ -642,6 +683,17 @@ CheckpointResult ConnectionPool::checkpoint(int mode, std::chrono::milliseconds 
     }
     sqlite3 *db = writer->handle();
     const bool waitsForReaders = mode != SQLITE_CHECKPOINT_PASSIVE;
+    struct BusyTimeoutGuard {
+        sqlite3 *handle;
+        int restoreMs;
+        bool active;
+        ~BusyTimeoutGuard()
+        {
+            if (active && handle) {
+                sqlite3_busy_timeout(handle, restoreMs);
+            }
+        }
+    } timeoutGuard{db, config_.busyTimeoutMs, waitsForReaders};
     if (waitsForReaders) {
         // SQLite waits for readers (and other processes) through the busy
         // handler; bound it by what is left of the caller's timeout.
@@ -653,6 +705,7 @@ CheckpointResult ConnectionPool::checkpoint(int mode, std::chrono::milliseconds 
     result.rc = sqlite3_wal_checkpoint_v2(db, nullptr, mode, &result.walFrames, &result.checkpointedFrames);
     const std::string error = result.rc == SQLITE_OK ? std::string{} : sqlite3_errmsg(db);
     if (waitsForReaders) {
+        timeoutGuard.active = false;
         sqlite3_busy_timeout(db, config_.busyTimeoutMs);
     }
     if (result.rc == SQLITE_LOCKED) {

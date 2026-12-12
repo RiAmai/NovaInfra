@@ -34,7 +34,7 @@ AsyncLogger::AsyncLogger(std::string name, sinks::SinkPtr singleSink,
 
 AsyncLogger::AsyncLogger(const AsyncLogger &other)
     : std::enable_shared_from_this<AsyncLogger>(), Logger(other), worker_(other.worker_),
-      overflowPolicy_(other.overflowPolicy_)
+      workersStopped_(other.workersStopped_), overflowPolicy_(other.overflowPolicy_)
 {
     validateThreadSafeSinks();
 }
@@ -108,13 +108,21 @@ void AsyncLogger::configureSinks(std::function<void(const std::vector<sinks::Sin
 void AsyncLogger::postControl(detail::AsyncControl work)
 {
     auto self = weak_from_this().lock();
-    auto worker = worker_.lock();
-    if (!self || !worker) {
-        // No backend can be touching the sinks: apply in place.
+    if (!self) {
+        // Not shared_ptr-managed, so no backend message can reference *this.
         work(*this);
         return;
     }
-    worker->postControl(std::move(self), std::move(work));
+    if (auto worker = worker_.lock()) {
+        worker->postControl(std::move(self), std::move(work));
+        return;
+    }
+    if (workersStopped_ && !workersStopped_->load(std::memory_order_acquire)) {
+        // ~AsyncLogThreadPool() is still draining/flushing on worker threads.
+        errHandler("async control: worker thread pool is shutting down");
+        return;
+    }
+    work(*this);
 }
 
 void AsyncLogger::backendSinkIt(const detail::LogMsg &incomingLogMsg)

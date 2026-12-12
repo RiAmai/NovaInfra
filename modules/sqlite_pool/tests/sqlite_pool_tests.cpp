@@ -1021,4 +1021,114 @@ TEST(SqlitePool, EncryptionKeyEncryptsAndWrongKeyFails)
 }
 #endif
 
+TEST(SqlitePool, StatementRecoversAfterFailedExecAndResetDoesNotRethrow)
+{
+    TempDatabase database;
+    auto config = oneReader();
+    config.healthCheckIntervalMs = 0;
+    sp::ConnectionPool pool(database.string(), config);
+    pool.write().exec("CREATE TABLE uniq(id INTEGER PRIMARY KEY)");
+
+    auto writer = pool.write();
+    auto insert = writer.prepare("INSERT INTO uniq VALUES(?)");
+    insert.bind(1, 1).exec();
+
+    // Constraint violation throws, but exec() must leave the statement reset and reusable.
+    EXPECT_THROW(insert.bind(1, 1).exec(), sp::SqliteError);
+    EXPECT_NO_THROW(insert.bind(1, 2).exec());
+
+    // Direct step() error followed by explicit reset() must not rethrow the old error.
+    insert.bind(1, 2);
+    EXPECT_THROW(insert.step(), sp::SqliteError);
+    EXPECT_NO_THROW(insert.reset());
+    EXPECT_NO_THROW(insert.bind(1, 3).exec());
+
+    EXPECT_EQ(countRows(pool, "uniq"), 3U);
+}
+
+TEST(SqlitePool, WriteAndReadFailFastWhenReplacementFailsWithoutBackgroundHealthCheck)
+{
+    TempDatabase database;
+    std::atomic<bool> failOpen{false};
+    auto config = oneReader();
+    config.healthCheckIntervalMs = 0;
+    config.onPostOpen = [&failOpen](sqlite3 *, bool) {
+        if (failOpen.load()) {
+            throw std::runtime_error("injected open failure");
+        }
+    };
+    sp::ConnectionPool pool(database.string(), config);
+    {
+        auto reader = pool.read();
+        ASSERT_EQ(sqlite3_set_authorizer(reader.handle(), DenyAllAuthorizer, nullptr), SQLITE_OK);
+    }
+    {
+        auto writer = pool.write();
+        ASSERT_EQ(sqlite3_set_authorizer(writer.handle(), DenyAllAuthorizer, nullptr), SQLITE_OK);
+    }
+
+    failOpen.store(true);
+    const auto failed = pool.checkHealth();
+    EXPECT_EQ(failed.failed, 2U);
+
+    // Must throw instead of deadlocking forever.
+    EXPECT_THROW(pool.read(), sp::SqliteError);
+    EXPECT_THROW(pool.write(), sp::SqliteError);
+
+    // Recovery via subsequent checkHealth() still works.
+    failOpen.store(false);
+    const auto recovered = pool.checkHealth();
+    EXPECT_EQ(recovered.replaced, 2U);
+    EXPECT_NO_THROW(pool.read().query("SELECT 1"));
+    EXPECT_NO_THROW(pool.write().exec("CREATE TABLE ok(v INT)"));
+}
+
+TEST(SqlitePool, EmptySqlThrowsAndDefaultStatementColumnAccessorsAreSafe)
+{
+    TempDatabase database;
+    auto config = oneReader();
+    config.healthCheckIntervalMs = 0;
+    sp::ConnectionPool pool(database.string(), config);
+
+    EXPECT_THROW(pool.read().prepare(""), sp::SqliteError);
+    EXPECT_THROW(pool.read().prepare("   -- comment only"), sp::SqliteError);
+    EXPECT_THROW(pool.write().prepare(""), sp::SqliteError);
+
+    sp::Statement empty;
+    EXPECT_FALSE(empty.valid());
+    EXPECT_EQ(empty.columnInt(0), 0);
+    EXPECT_EQ(empty.columnInt64(0), 0);
+    EXPECT_DOUBLE_EQ(empty.columnDouble(0), 0.0);
+    EXPECT_TRUE(empty.columnText(0).empty());
+    EXPECT_TRUE(empty.columnTextView(0).empty());
+    EXPECT_TRUE(empty.columnNull(0));
+    EXPECT_EQ(empty.columnCount(), 0);
+    EXPECT_TRUE(empty.columnName(0).empty());
+}
+
+TEST(SqlitePool, OnPostOpenCanQueryHealthStatsDuringCheckHealthWithoutDeadlock)
+{
+    TempDatabase database;
+    sp::ConnectionPool *poolPtr = nullptr;
+    std::atomic<bool> queried{false};
+    auto config = oneReader();
+    config.healthCheckIntervalMs = 0;
+    config.onPostOpen = [&](sqlite3 *, bool) {
+        if (poolPtr) {
+            (void)poolPtr->lastHealthCheck();
+            (void)poolPtr->healthCheckTotals();
+            queried.store(true);
+        }
+    };
+    sp::ConnectionPool pool(database.string(), config);
+    poolPtr = &pool;
+    {
+        auto reader = pool.read();
+        ASSERT_EQ(sqlite3_set_authorizer(reader.handle(), DenyAllAuthorizer, nullptr), SQLITE_OK);
+    }
+    const auto result = pool.checkHealth();
+    EXPECT_EQ(result.replaced, 1U);
+    EXPECT_TRUE(queried.load());
+}
+
 }  // namespace

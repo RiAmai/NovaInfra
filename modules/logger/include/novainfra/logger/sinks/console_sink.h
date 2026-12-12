@@ -67,7 +67,7 @@ protected:
         } else {
             file = stderr;
         }
-        if (!core::writeBytes(dstStr.data(), dstStr.size(), file)) {
+        if (std::fwrite(dstStr.data(), 1, dstStr.size(), file) != dstStr.size()) {
             NOVAINFRA_THROW(std::runtime_error("Failed writing log message to console"));
         }
     }

@@ -81,6 +81,7 @@ private:
     PoolOptions config_;
     std::shared_ptr<PoolState> state_;
     std::thread maintenanceThread_;
+    std::mutex healthRunMtx_;
     mutable std::mutex healthMtx_;
     std::condition_variable healthCv_;
     bool healthStop_{false};

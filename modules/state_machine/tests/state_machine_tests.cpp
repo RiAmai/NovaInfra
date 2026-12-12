@@ -664,3 +664,115 @@ TEST(StateMachineRuntime, BlockingPostWakesWhenSpaceFrees)
     executor.runAll();
     EXPECT_EQ(machine.values, (std::vector<int>{1, 2}));
 }
+
+TEST(StateMachineRuntime, DestructorWaitsForBatchHandoffExecutorToFinish)
+{
+    RecordingMachine machine;
+    std::promise<void> event1Started;
+    std::promise<void> releaseEvent1;
+    auto releaseEvent1Future = releaseEvent1.get_future().share();
+    std::promise<void> inHandoff;
+    std::promise<void> allowHandoffExit;
+    auto allowFuture = allowHandoffExit.get_future().share();
+    std::atomic<bool> handoffFinished{false};
+    std::atomic<int> submitCalls{0};
+    std::thread worker;
+
+    machine.action = [&](int value) {
+        if (value == 1) {
+            event1Started.set_value();
+            releaseEvent1Future.wait();
+        }
+    };
+
+    RuntimeOptions options;
+    options.maxDrainBatch = 1;
+    options.executor = [&](EventTask task) {
+        const int call = ++submitCalls;
+        if (call == 1) {
+            worker = std::thread(std::move(task));
+            return true;
+        }
+        // Batch handoff submit: block until the destructor is waiting.
+        inHandoff.set_value();
+        allowFuture.wait();
+        handoffFinished.store(true, std::memory_order_release);
+        return false;
+    };
+
+    auto runtime = std::make_unique<StateMachineRuntime<RecordingMachine>>(machine, options);
+    EXPECT_EQ(runtime->post(1), PostStatus::ACCEPTED);
+    ASSERT_EQ(event1Started.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    // Queue event 2 while event 1 is still executing so batch handoff is guaranteed.
+    EXPECT_EQ(runtime->post(2), PostStatus::ACCEPTED);
+    releaseEvent1.set_value();
+
+    ASSERT_EQ(inHandoff.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    std::promise<void> destroyed;
+    auto destroyedFuture = destroyed.get_future();
+    std::thread destroyer([&] {
+        runtime.reset();
+        destroyed.set_value();
+    });
+
+    // Destructor must NOT return while the handoff executor callback is still running.
+    EXPECT_EQ(destroyedFuture.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
+    allowHandoffExit.set_value();
+
+    ASSERT_EQ(destroyedFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_TRUE(handoffFinished.load(std::memory_order_acquire));
+    destroyer.join();
+    if (worker.joinable()) {
+        worker.join();
+    }
+}
+
+TEST(StateMachineRuntime, ShutdownDrainRacingWithWaitIdleKickTransitionsToStopped)
+{
+    RecordingMachine machine;
+    std::promise<void> inFirstSubmit;
+    std::promise<void> releaseFirstSubmit;
+    auto releaseFirst = releaseFirstSubmit.get_future().share();
+    std::promise<void> inKickSubmit;
+    std::promise<void> releaseKickSubmit;
+    auto releaseKick = releaseKickSubmit.get_future().share();
+    std::atomic<int> calls{0};
+
+    RuntimeOptions options;
+    options.executor = [&](EventTask) {
+        const int call = ++calls;
+        if (call == 1) {
+            inFirstSubmit.set_value();
+            releaseFirst.wait();
+            return false;
+        }
+        if (call == 2) {
+            inKickSubmit.set_value();
+            releaseKick.wait();
+            return false;
+        }
+        return false;
+    };
+
+    StateMachineRuntime<RecordingMachine> runtime(machine, options);
+    std::thread poster([&] { EXPECT_EQ(runtime.post(1), PostStatus::EXECUTOR_REJECTED); });
+    ASSERT_EQ(inFirstSubmit.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_EQ(runtime.post(2), PostStatus::ACCEPTED);
+    releaseFirstSubmit.set_value();
+    poster.join();
+
+    // waitIdle() enters kick() and blocks in submitDrain().
+    std::thread waiter([&] { EXPECT_FALSE(runtime.waitIdle()); });
+    ASSERT_EQ(inKickSubmit.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    // shutdown(DRAIN) runs while kick() has scheduled == true.
+    runtime.shutdown(ShutdownMode::DRAIN);
+    releaseKickSubmit.set_value();
+    waiter.join();
+
+    const auto stats = runtime.stats();
+    EXPECT_EQ(stats.status, RuntimeStatus::STOPPED);
+    EXPECT_EQ(stats.queued, 0U);
+    EXPECT_EQ(stats.dropped, 1U);
+}

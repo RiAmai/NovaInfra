@@ -209,6 +209,24 @@ private:
             ++counters.executorFailures;
             if (scheduled && generation == drainGeneration) {
                 scheduled = false;
+                if (!accepting) {
+                    std::deque<Task> orphaned;
+                    counters.dropped += queue.size();
+                    orphaned.swap(queue);
+                    if (!draining && status != RuntimeStatus::FAILED) {
+                        status = RuntimeStatus::STOPPED;
+                    }
+                    counters.status = status;
+                    counters.queued = queue.size();
+                    space.notify_all();
+                    idle.notify_all();
+                    if (!orphaned.empty()) {
+                        lock.unlock();
+                        orphaned.clear();
+                        lock.lock();
+                    }
+                    return false;
+                }
                 space.notify_all();
                 idle.notify_all();
             }
@@ -355,6 +373,8 @@ private:
                     const bool ranInline = handoffActive && handoffGeneration == next && handoffRanInline;
                     if (handoffGeneration == next) {
                         handoffActive = false;
+                        handoffThread = std::thread::id{};
+                        idle.notify_all();
                     }
                     if (accepted && !ranInline) {
                         return;  // the new task owns the queue now
@@ -560,27 +580,30 @@ private:
             shutdown(ShutdownMode::DISCARD);
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                if (draining && drainThread == std::this_thread::get_id()) {
+                const auto selfThread = std::this_thread::get_id();
+                if ((draining && drainThread == selfThread) ||
+                    (handoffActive && handoffThread == selfThread)) {
                     std::terminate();
                 }
             }
             std::unique_lock<std::mutex> pollLock(pollMutex);
             std::unique_lock<std::mutex> lock(mutex);
             // A delayed executor closure owns Shared and will find an empty
-            // queue. Only a drain already in progress can access the machine.
-            idle.wait(lock, [this] { return !draining; });
+            // queue. Wait until any active drain or batch handoff finishes.
+            idle.wait(lock, [this] { return !draining && !handoffActive; });
         }
 
         /** @brief 等待队列为空且当前 drain 任务结束。 */
         bool waitIdle()
         {
             std::unique_lock<std::mutex> lock(mutex);
-            if (draining && drainThread == std::this_thread::get_id()) {
+            const auto selfThread = std::this_thread::get_id();
+            if ((draining && drainThread == selfThread) || (handoffActive && handoffThread == selfThread)) {
                 NOVAINFRA_THROW(std::logic_error("StateMachineRuntime::waitIdle cannot run from a task"));
                 return false;
             }
             for (;;) {
-                if (queue.empty() && !draining && !scheduled && counters.active == 0) {
+                if (queue.empty() && !draining && !handoffActive && !scheduled && counters.active == 0) {
                     return true;
                 }
                 if (stalled()) {

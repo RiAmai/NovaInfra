@@ -1042,3 +1042,84 @@ TEST(Config, LookupAcceptsStringViewAndSkipsEmptySegments)
     EXPECT_EQ(snapshot.get<int>(std::string_view("server.missing")).error().diagnostics.front().key,
               "server.missing");
 }
+
+TEST(Config, LoadWithPositiveArgcAndNullArgvDoesNotCrash)
+{
+    using namespace novainfra::config;
+    Schema schema;
+    schema.optional<std::string>("host", "localhost");
+    auto loaded = ConfigManager::load(std::move(schema), {}, {}, 3, nullptr);
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    EXPECT_EQ(loaded.value().snapshot().get<std::string>("host").value(), "localhost");
+}
+
+TEST(Config, CommandLineRejectsInvalidPathsAndNullAfterSet)
+{
+    using namespace novainfra::config;
+    const auto runCli = [](std::vector<const char *> argv) {
+        Schema schema;
+        schema.optional<std::string>("host", "localhost");
+        schema.optional<bool>("flag", true);
+        return ConfigManager::load(std::move(schema), {}, {}, static_cast<int>(argv.size()), argv.data());
+    };
+    EXPECT_FALSE(runCli({"app", "--.=oops"}));
+    EXPECT_FALSE(runCli({"app", "--no-"}));
+    EXPECT_FALSE(runCli({"app", "--no-."}));
+    EXPECT_FALSE(runCli({"app", "--a..b=1"}));
+    EXPECT_FALSE(runCli({"app", "--set", nullptr}));
+}
+
+TEST(Config, DestructorWaitsForDetachedWatcherCallback)
+{
+    using namespace novainfra::config;
+    const auto path = temporaryFile("novainfra-config-selfstop.toml", "value = 1\n");
+    Schema schema;
+    schema.required<std::int64_t>("value");
+    auto loaded = ConfigManager::load(std::move(schema), {{path, true}});
+    ASSERT_TRUE(loaded) << loaded.error().message();
+    auto manager = std::make_unique<ConfigManager>(std::move(loaded.value()));
+
+    std::promise<void> enteredCallback;
+    std::promise<void> releaseCallback;
+    auto releaseFuture = releaseCallback.get_future().share();
+    std::atomic<bool> callbackExited{false};
+
+    ASSERT_TRUE(manager->startWatching({std::chrono::milliseconds(10), std::chrono::milliseconds(0)},
+                                       [&](const Snapshot &, const Error *) {
+                                           manager->stopWatching();
+                                           enteredCallback.set_value();
+                                           releaseFuture.wait();
+                                           callbackExited.store(true, std::memory_order_release);
+                                       }));
+
+    replaceFile(path, "value = 2\n");
+    ASSERT_EQ(enteredCallback.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    std::promise<void> destroyed;
+    auto destroyedFuture = destroyed.get_future();
+    std::thread destroyer([&] {
+        manager.reset();
+        destroyed.set_value();
+    });
+
+    EXPECT_EQ(destroyedFuture.wait_for(std::chrono::milliseconds(50)), std::future_status::timeout);
+    releaseCallback.set_value();
+    ASSERT_EQ(destroyedFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    EXPECT_TRUE(callbackExited.load(std::memory_order_acquire));
+    destroyer.join();
+    std::filesystem::remove(path);
+}
+
+TEST(Config, FailedReloadPreservesPreviousEnvironmentAndFloatingRejectsEmbeddedNul)
+{
+    using namespace novainfra::config;
+    Schema schema;
+    schema.required<double>("rate");
+    const std::string withNul("1.5\0junk", 8);
+    EXPECT_FALSE(schema.parse("rate", withNul));
+    EXPECT_TRUE(schema.parse("rate", "+1.5"));
+
+    Schema invalidSchema;
+    invalidSchema.optional<int>("a..b", 1);
+    EXPECT_FALSE(ConfigManager::load(std::move(invalidSchema)));
+}

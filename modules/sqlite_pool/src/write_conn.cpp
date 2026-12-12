@@ -75,10 +75,16 @@ void WriteConn::exec(const std::string &sql)
 
 Statement WriteConn::prepare(const std::string &sql)
 {
+    if (db_ == nullptr) {
+        NOVAINFRA_THROW(SqliteError("prepare: WriteConn was moved from", SQLITE_MISUSE));
+    }
     sqlite3_stmt *s = nullptr;
     const int rc = sqlite3_prepare_v2(db_, sql.c_str(), static_cast<int>(sql.size()), &s, nullptr);
     if (rc != SQLITE_OK) {
         NOVAINFRA_THROW(SqliteError(std::string("prepare: ") + sqlite3_errmsg(db_), rc));
+    }
+    if (s == nullptr) {
+        NOVAINFRA_THROW(SqliteError("prepare: empty SQL statement", SQLITE_MISUSE));
     }
     return Statement(s, lease_);
 }
@@ -150,7 +156,14 @@ void Transaction::commit()
         NOVAINFRA_THROW(SqliteError("commit: transaction is not active", SQLITE_MISUSE));
     }
     if (nested()) {
-        execOrThrow(db_, "RELEASE " + savepoint_, "release savepoint");
+        std::string error;
+        const int rc = execNoThrow(db_, ("RELEASE " + savepoint_).c_str(), &error);
+        if (rc != SQLITE_OK) {
+            if (sqlite3_get_autocommit(db_) != 0) {
+                active_ = false;
+            }
+            NOVAINFRA_THROW(SqliteError("release savepoint: " + error, rc));
+        }
     } else {
         std::string error;
         const int rc = execNoThrow(db_, "COMMIT", &error);
@@ -180,22 +193,28 @@ void Transaction::rollback()
 
 int Transaction::rollbackNoThrow(std::string *error) NOVAINFRA_NOEXCEPT
 {
-    active_ = false;
     if (sqlite3_get_autocommit(db_) != 0) {
         // SQLite already rolled the whole transaction back (e.g. SQLITE_FULL,
         // SQLITE_IOERR, or an outer guard finished first).
+        active_ = false;
         return SQLITE_OK;
     }
+    int rc = SQLITE_OK;
     if (!nested()) {
-        return execNoThrow(db_, "ROLLBACK", error);
+        rc = execNoThrow(db_, "ROLLBACK", error);
+    } else {
+        std::string sql;
+        NOVAINFRA_TRY
+        {
+            sql = "ROLLBACK TO " + savepoint_ + "; RELEASE " + savepoint_;
+        }
+        NOVAINFRA_CATCH_ALL_BODY({ return SQLITE_NOMEM; })
+        rc = execNoThrow(db_, sql.c_str(), error);
     }
-    std::string sql;
-    NOVAINFRA_TRY
-    {
-        sql = "ROLLBACK TO " + savepoint_ + "; RELEASE " + savepoint_;
+    if (rc == SQLITE_OK || sqlite3_get_autocommit(db_) != 0) {
+        active_ = false;
     }
-    NOVAINFRA_CATCH_ALL_BODY({ return SQLITE_NOMEM; })
-    return execNoThrow(db_, sql.c_str(), error);
+    return rc;
 }
 
 }  // namespace sqlitepool

@@ -28,6 +28,9 @@ public:
         : Logger(std::move(name), begin, end), worker_(std::move(worker)),
           overflowPolicy_(validateOverflowPolicy(overflowPolicy))
     {
+        if (auto locked = worker_.lock()) {
+            workersStopped_ = locked->workersStoppedFlag();
+        }
         validateThreadSafeSinks();
     }
 
@@ -65,6 +68,7 @@ private:
     void validateThreadSafeSinks() const;
 
     std::weak_ptr<AsyncLogThreadPool> worker_;
+    std::shared_ptr<const std::atomic<bool>> workersStopped_;
     AsyncOverflowPolicy overflowPolicy_;
     std::atomic<bool> workerRegistered_{false};
 };

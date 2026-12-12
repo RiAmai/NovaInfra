@@ -505,7 +505,9 @@ asyncLogger->configureSinks([](const std::vector<novainfra::log::sinks::SinkPtr>
 ```
 
 不要从其他线程直接调用 AsyncLogger 所用 Sink 的方法；`St` Sink 在这种情况下会发生数据竞争。
-`novainfra::log::setPattern()` 等 Registry 全局配置对异步 Logger 同样经由控制消息生效。
+`novainfra::log::setPattern()` 等 Registry 全局配置对异步 Logger 同样经由控制消息生效。如果在 Worker 线程池
+正在关闭期间（最后一个 `shared_ptr<AsyncLogThreadPool>` 已释放、但 Worker 线程尚未全部退出）调用
+`setFormatter()` / `configureSinks()`，该控制消息不会就地并发修改 Sink，而是通过错误处理器报告并跳过。控制消息与日志消息之间的严格顺序仅在单 Worker 模式下保证。
 
 ### Worker 数量与 Sink 安全
 

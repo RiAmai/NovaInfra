@@ -275,4 +275,20 @@ TEST(PatternFormatterConcurrency, IndependentFormattersDoNotMixLocalTimeState)
     EXPECT_TRUE(valid.load());
 }
 
+TEST(PatternFormatter, ExtremeAndPre1900TimestampsDoNotOutOfBoundsRead)
+{
+    novainfra::log::formatters::PatternFormatter formatter("%a %A %b %B %c %C %D",
+                                                           novainfra::log::formatters::PatternTimeType::UTC);
+    std::string out;
+    formatter.format(makeMessage(novainfra::SystemTimePoint::max()), out);
+    EXPECT_FALSE(out.empty());
+
+    out.clear();
+    // 1899-06-15 00:00:00 UTC -> tm_year == -1, short year must be "99", not "-1".
+    const auto pre1900 = novainfra::SystemTimePoint{std::chrono::seconds{-2226355200LL}};
+    formatter.format(makeMessage(pre1900), out);
+    EXPECT_EQ(out.find("-1"), std::string::npos);
+    EXPECT_NE(out.find("99"), std::string::npos);
+}
+
 }  // namespace

@@ -8,6 +8,7 @@
 #include <novainfra/core/mpmc_blocking_queue.h>
 #include <novainfra/core/namespace.h>
 
+#include <atomic>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -63,6 +64,10 @@ private:
                  AsyncOverflowPolicy policy);
     void postFlush(std::shared_ptr<AsyncLogger> &&logger);
     void postControl(std::shared_ptr<AsyncLogger> &&logger, detail::AsyncControl &&work);
+    std::shared_ptr<const std::atomic<bool>> workersStoppedFlag() const NOVAINFRA_NOEXCEPT
+    {
+        return workersStopped_;
+    }
     bool onWorkerThread() const NOVAINFRA_NOEXCEPT;
     void runControl(AsyncLogger &logger, const detail::AsyncControl &work) NOVAINFRA_NOEXCEPT;
     void postAsyncMsg(detail::AsyncLogMsg &&newMsg, AsyncOverflowPolicy policy);
@@ -78,6 +83,7 @@ private:
 
     QueueType queue_;
     std::vector<std::thread> workerPool_;
+    std::shared_ptr<std::atomic<bool>> workersStopped_{std::make_shared<std::atomic<bool>>(false)};
 
     static constexpr std::size_t kRegistryPruneInterval = 256;
     static constexpr std::size_t kThreadMaxNum = 1000;

@@ -20,8 +20,10 @@ struct NOVAINFRA_LOGGER_API ConsoleMutex {
 
     static Mutex &mutex()
     {
-        static Mutex sharedMutex;
-        return sharedMutex;
+        // Intentionally leaked so static-duration loggers flushing during
+        // process teardown never lock a destroyed mutex.
+        static auto *sharedMutex = new Mutex();
+        return *sharedMutex;
     }
 };
 

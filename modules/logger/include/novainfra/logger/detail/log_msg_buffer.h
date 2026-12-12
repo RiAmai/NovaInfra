@@ -31,6 +31,9 @@ struct NOVAINFRA_LOGGER_API LogMsgBuffer : LogMsg {
     LogMsgBuffer(LogMsgBuffer &&other) NOVAINFRA_NOEXCEPT : LogMsg(other), buffer(std::move(other.buffer))
     {
         updateStringView();
+        other.loggerName = {};
+        other.message = {};
+        other.source = SourceLocation{};
     }
     LogMsgBuffer &operator=(const LogMsgBuffer &other)
     {
@@ -51,6 +54,9 @@ struct NOVAINFRA_LOGGER_API LogMsgBuffer : LogMsg {
         LogMsg::operator=(other);
         buffer = std::move(other.buffer);
         updateStringView();
+        other.loggerName = {};
+        other.message = {};
+        other.source = SourceLocation{};
         return *this;
     }
 
