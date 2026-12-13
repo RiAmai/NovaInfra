@@ -12,8 +12,8 @@ executor. Applications link only the modules they need, or combine several of th
 process.
 
 > The current release supports Linux only and requires C++17 and CMake 3.24 or later.
-> NovaInfra is pre-1.0: every 0.x minor release may break the API and ABI. See
-> [CHANGELOG.md](CHANGELOG.md) before upgrading.
+> NovaInfra is pre-1.0: every 0.x minor release may break the API and ABI. Review the
+> module docs and commit history before upgrading.
 
 ## Modules
 
@@ -319,7 +319,6 @@ NovaInfra/
 ├── cmake/
 ├── tests/            # package / install integration tests
 ├── .github/workflows/
-├── CHANGELOG.md
 ├── CMakeLists.txt
 ├── CMakePresets.json
 └── README.md

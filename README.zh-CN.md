@@ -9,8 +9,8 @@ SQLite 访问等模块，每个模块都可以单独接入。
 注入执行器。应用只链接用到的模块，也可以在一个进程里组合使用多个模块。
 
 > 当前版本仅支持 Linux，要求 C++17 和 CMake 3.24 或更高版本。
-> NovaInfra 尚未到 1.0：每个 0.x 次版本都可能破坏 API 和 ABI，升级前请先看
-> [变更日志](CHANGELOG.zh-CN.md)。
+> NovaInfra 尚未到 1.0：每个 0.x 次版本都可能破坏 API 和 ABI，升级前请先查阅
+> 各模块文档与提交记录。
 
 ## 模块
 
@@ -300,7 +300,6 @@ NovaInfra/
 ├── cmake/
 ├── tests/            # 打包与安装集成测试
 ├── .github/workflows/
-├── CHANGELOG.md
 ├── CMakeLists.txt
 ├── CMakePresets.json
 └── README.md

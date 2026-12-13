@@ -112,12 +112,7 @@ protected:
         Failure failure;
         const auto exceedsLimit = curSize_ > maxSize_ || formatted.size() > maxSize_ - curSize_;
         if (exceedsLimit && Clock::now() >= nextAttempt_) {
-            fileAssistant_.flush();
-            if (fileAssistant_.size() > 0) {
-                tryRotate(failure);
-            } else {
-                curSize_ = 0;
-            }
+            tryRotateIfNonEmpty(failure);
         }
         // Written even if rotation failed: the open file is still valid.
         fileAssistant_.write(formatted);
@@ -172,6 +167,25 @@ private:
         failure.report();
     }
 
+    void tryRotateIfNonEmpty(Failure &failure)
+    {
+        NOVAINFRA_TRY
+        {
+            fileAssistant_.flush();
+            if (fileAssistant_.size() == 0) {
+                curSize_ = 0;
+                return;
+            }
+        }
+        NOVAINFRA_CATCH_ALL_BODY({
+            failure.exception = std::current_exception();
+            nextAttempt_ = Clock::now() + retryDelay_;
+            retryDelay_ = std::min(retryDelay_ * 2, kMaxRetryDelay);
+            return;
+        })
+        tryRotate(failure);
+    }
+
     // Attempt one rotation and update the retry schedule.
     bool tryRotate(Failure &failure)
     {
@@ -206,7 +220,9 @@ private:
     {
         fileAssistant_.flush();
         if (!reopenPending_) {
-            for (std::size_t i = maxFileNum_; i > 0; --i) {
+            const std::size_t startIdx = renameResumeIdx_ > 0 ? std::min(renameResumeIdx_, maxFileNum_)
+                                                              : maxFileNum_;
+            for (std::size_t i = startIdx; i > 0; --i) {
                 const Filename src = calcFilename(baseFilename_, i - 1);
                 if (!core::pathExists(src)) {
                     continue;
@@ -214,12 +230,14 @@ private:
                 const Filename dst = calcFilename(baseFilename_, i);
                 core::removeFile(dst);
                 if (core::renameFile(src, dst) != 0) {
+                    renameResumeIdx_ = i;
                     failure.error = std::error_code(errno, std::generic_category());
                     failure.what = "rotating_file_sink: failed renaming " + core::filenameToStr(src) + " to " +
                                    core::filenameToStr(dst) + "; still writing to the current file";
                     return false;
                 }
             }
+            renameResumeIdx_ = 0;
             reopenPending_ = maxFileNum_ > 0;
         }
         if (!fileAssistant_.replace(true, failure.error)) {
@@ -239,6 +257,9 @@ private:
     detail::FileAssistant fileAssistant_;
     // History already shifted, but the new base file could not be opened yet.
     bool reopenPending_{false};
+    // If a rename failed partway through a rotation, resume from that index
+    // instead of shifting already-rotated archives again and deleting older ones.
+    std::size_t renameResumeIdx_{0};
     Clock::time_point nextAttempt_{};
     std::chrono::milliseconds retryDelay_{kInitialRetryDelay};
 };

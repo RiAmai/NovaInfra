@@ -67,6 +67,7 @@ struct PoolState {
     }
 
     PoolErrorHandler onError;
+    bool autoHealthCheck{false};
 
     // Writer: a single handle guarded by a busy flag rather than a held mutex,
     // so a lease may be released on any thread and re-entrant acquisition on

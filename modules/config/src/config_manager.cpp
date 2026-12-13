@@ -219,7 +219,8 @@ std::string unknownVariableMessage(std::string_view suffix, const std::string &p
     if (validPath(legacy) && schema.knows(legacy)) {
         std::string name = prefix;
         for (const char c : legacy)
-            name += c == '.' ? std::string("__") : std::string(1, static_cast<char>(std::toupper(c)));
+            name += c == '.' ? std::string("__")
+                             : std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
         message += " (levels are separated by \"__\"; did you mean " + name + "?)";
     }
     return message;
@@ -304,11 +305,17 @@ Result<Value> readCommandLine(int argc, const char *const *argv, const Schema &s
                     diagnostic(ErrorCode::INVALID_COMMAND_LINE, "command line", "--set requires key=value"));
                 break;
             }
-            arg = argv[++i];
+            ++i;
+            arg = argv[i] ? argv[i] : "";
         } else if (arg.rfind("--", 0) == 0) {
             arg.erase(0, 2);
             if (arg.rfind("no-", 0) == 0) {
                 const auto key = arg.substr(3);
+                if (!validPath(key)) {
+                    error.diagnostics.push_back(diagnostic(ErrorCode::INVALID_COMMAND_LINE, "command line",
+                                                           "invalid configuration path in --no- option", key));
+                    continue;
+                }
                 auto parsed = schema.parse(key, "false");
                 if (!parsed)
                     appendDiagnostics(error, parsed.error(), "command line");
@@ -324,6 +331,11 @@ Result<Value> readCommandLine(int argc, const char *const *argv, const Schema &s
                 diagnostic(ErrorCode::INVALID_COMMAND_LINE, "command line", "expected --key=value"));
         else {
             const auto key = arg.substr(0, equal);
+            if (!validPath(key)) {
+                error.diagnostics.push_back(diagnostic(ErrorCode::INVALID_COMMAND_LINE, "command line",
+                                                       "invalid configuration path", key));
+                continue;
+            }
             auto parsed = schema.parse(key, arg.substr(equal + 1));
             if (!parsed)
                 appendDiagnostics(error, parsed.error(), "command line");
@@ -395,8 +407,15 @@ struct ConfigManager::Impl {
             // The completed join satisfies this stop; watcher may now belong to a restart.
             return;
         }
-        if (!watcher.joinable())
+        if (!watcher.joinable()) {
+            // If the watcher was detached by a re-entrant stopWatching() inside
+            // its own callback, external callers (including ~ConfigManager) must
+            // still wait until the callback and worker loop finish.
+            if (workerRunning && workerId != std::this_thread::get_id()) {
+                wake.wait(lock, [this] { return !workerRunning; });
+            }
             return;
+        }
         if (watcher.get_id() == std::this_thread::get_id()) {
             watcher.detach();
             return;
@@ -475,9 +494,9 @@ Result<ConfigManager> ConfigManager::load(Schema schema, std::vector<FileSpec> f
     impl->files = std::move(files);
     impl->envPrefix = std::move(envPrefix);
     impl->environment = detail::currentEnvironment(impl->envPrefix);
-    impl->argc = argc;
-    if (argv)
-        for (int i = 0; i < argc; ++i)
+    impl->argc = argv && argc > 0 ? argc : 0;
+    if (impl->argc > 0)
+        for (int i = 0; i < impl->argc; ++i)
             impl->argvStorage.emplace_back(argv[i] ? argv[i] : "");
     auto snapshot = buildSnapshot(*impl);
     if (!snapshot)
@@ -491,10 +510,13 @@ Result<void> ConfigManager::reload()
     if (!impl_)
         return Error(diagnostic(ErrorCode::RELOAD_FAILED, "manager", "configuration manager is empty"));
     std::lock_guard<std::mutex> lock(impl_->reloadMutex);
+    auto previousEnvironment = std::move(impl_->environment);
     impl_->environment = detail::currentEnvironment(impl_->envPrefix);
     auto built = buildSnapshot(*impl_);
-    if (!built)
+    if (!built) {
+        impl_->environment = std::move(previousEnvironment);
         return built.error();
+    }
     std::atomic_store(&impl_->current, std::make_shared<const Snapshot>(std::move(built.value())));
     return {};
 }

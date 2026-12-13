@@ -828,4 +828,72 @@ TEST(AsyncLogThreadPool, InitializingTwiceFailsInsteadOfOrphaningLoggers)
     novainfra::log::shutdown();
 }
 
+TEST(AsyncLogger, DumpBacktracePreservesLoggerNameUntilAsyncDispatch)
+{
+    auto gateSink = std::make_shared<BlockingRecordingSink>();
+    auto formatSink = std::make_shared<FormattingRecordingSink>();
+    formatSink->setPattern("[%n] %v");
+    auto worker = std::make_shared<novainfra::log::async::AsyncLogThreadPool>(32, 1);
+    auto logger = std::make_shared<novainfra::log::async::AsyncLogger>(
+        "long_async_backtrace_logger_name_for_heap_buffer",
+        novainfra::log::sinks::SinkInitList{gateSink, formatSink}, worker);
+
+    logger->info("hold");
+    ASSERT_TRUE(gateSink->waitUntilBlocked());
+    logger->setLevel(novainfra::log::Level::Warn);
+    logger->enableBacktrace(4);
+    logger->debug("bt_one");
+    logger->debug("bt_two");
+    logger->dumpBacktrace();
+
+    gateSink->release();
+    worker.reset();
+
+    const auto lines = formatSink->lines();
+    bool sawOne = false;
+    bool sawTwo = false;
+    for (const auto &line : lines) {
+        if (line == "[long_async_backtrace_logger_name_for_heap_buffer] bt_one\n") {
+            sawOne = true;
+        }
+        if (line == "[long_async_backtrace_logger_name_for_heap_buffer] bt_two\n") {
+            sawTwo = true;
+        }
+    }
+    EXPECT_TRUE(sawOne);
+    EXPECT_TRUE(sawTwo);
+}
+
+TEST(AsyncLogger, PostControlDuringPoolShutdownDoesNotRaceWithActiveWorker)
+{
+    auto gateSink = std::make_shared<BlockingRecordingSink>();
+    auto formatSink = std::make_shared<FormattingRecordingSink>();
+    formatSink->setPattern("before:%v");
+    auto worker = std::make_shared<novainfra::log::async::AsyncLogThreadPool>(16, 1);
+    auto logger = std::make_shared<novainfra::log::async::AsyncLogger>(
+        "shutdown_control", novainfra::log::sinks::SinkInitList{gateSink, formatSink}, worker);
+
+    std::atomic<int> controlErrors{0};
+    logger->setErrHandler([&](const std::string &) { controlErrors.fetch_add(1); });
+
+    logger->info("first");
+    ASSERT_TRUE(gateSink->waitUntilBlocked());
+
+    // Begin destroying the pool while the worker is still blocked in gateSink.
+    std::thread releaser([pool = std::move(worker)]() mutable { pool.reset(); });
+    // Wait until worker_ weak_ptr expires (pool destructor has started).
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+    // Must not run in-place concurrently with the active worker thread.
+    logger->setPattern("after:%v");
+
+    gateSink->release();
+    releaser.join();
+
+    // Once workers are fully joined, postControl can safely apply in-place.
+    logger->setPattern("post_shutdown:%v");
+    EXPECT_GE(controlErrors.load(), 1);
+    EXPECT_EQ(formatSink->lines(), (std::vector<std::string>{"before:first\n"}));
+}
+
 }  // namespace

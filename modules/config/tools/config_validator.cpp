@@ -1,5 +1,6 @@
 #include <novainfra/config/config.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -18,8 +19,13 @@ public:
         std::cout << "Validating configuration file: " << configPath << '\n';
         std::cout << "Schema: " << schemaName_ << "\n\n";
 
-        if (!std::filesystem::exists(configPath)) {
-            std::cerr << "Error: File does not exist: " << configPath << '\n';
+        std::error_code ec;
+        if (!std::filesystem::exists(configPath, ec) || ec) {
+            std::cerr << "Error: Cannot access file: " << configPath;
+            if (ec) {
+                std::cerr << " (" << ec.message() << ")";
+            }
+            std::cerr << '\n';
             return false;
         }
 

@@ -50,7 +50,6 @@ Result<Value> Schema::parse(const std::string &path, const std::string &raw) con
             return Value(false);
         return fail();
     }
-    char *end = nullptr;
     if (it->type == Value::Type::SIGNED_INTEGER) {
         auto first = raw.data();
         if (first != raw.data() + raw.size() && *first == '+')
@@ -94,9 +93,17 @@ Result<Value> Schema::parse(const std::string &path, const std::string &raw) con
     if (it->type == Value::Type::FLOATING) {
         if (raw.empty() || std::isspace(static_cast<unsigned char>(raw.front())))
             return fail();
-        errno = 0;
-        const auto value = std::strtod(raw.c_str(), &end);
-        return end != raw.c_str() && *end == '\0' && errno == 0 && std::isfinite(value)
+        if (raw.find('\0') != std::string::npos)
+            return fail();
+        auto first = raw.data();
+        if (first != raw.data() + raw.size() && *first == '+') {
+            ++first;
+            if (first == raw.data() + raw.size())
+                return fail();
+        }
+        double value = 0.0;
+        const auto parsed = std::from_chars(first, raw.data() + raw.size(), value);
+        return parsed.ec == std::errc{} && parsed.ptr == raw.data() + raw.size() && std::isfinite(value)
                    ? Result<Value>(Value(value))
                    : fail();
     }
@@ -191,6 +198,12 @@ Result<void> Schema::validate(Value &root) const
         error.diagnostics.push_back({Severity::ERROR, ErrorCode::DUPLICATE_KEY, path, "schema", 0, 0,
                                      "configuration key is declared more than once"});
     for (const auto &field : fields_) {
+        if (field.path.empty() || field.path.front() == '.' || field.path.back() == '.' ||
+            field.path.find("..") != std::string::npos) {
+            error.diagnostics.push_back({Severity::ERROR, ErrorCode::INVALID_VALUE, field.path, "schema", 0, 0,
+                                         "configuration key path must have nonempty '.'-separated segments"});
+            continue;
+        }
         auto *value = root.find(field.path);
         if (!value && field.defaultValue) {
             if (hasNonObjectParent(root, field.path)) {

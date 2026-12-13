@@ -72,6 +72,7 @@ struct AsyncLogMsg : LogMsg {
         dynamicSource_ = std::move(other.dynamicSource_);
         rebindMessage();
         rebindDynamicSource();
+        other.loggerName = {};
         other.message = {};
         other.source = SourceLocation{};
         return *this;

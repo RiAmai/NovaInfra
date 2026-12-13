@@ -30,10 +30,16 @@ RowSet ReadConn::query(const std::string &sql)
 
 Statement ReadConn::prepare(const std::string &sql)
 {
+    if (db_ == nullptr) {
+        NOVAINFRA_THROW(SqliteError("prepare: ReadConn was moved from", SQLITE_MISUSE));
+    }
     sqlite3_stmt *s = nullptr;
     const int rc = sqlite3_prepare_v2(db_, sql.c_str(), static_cast<int>(sql.size()), &s, nullptr);
     if (rc != SQLITE_OK) {
         NOVAINFRA_THROW(SqliteError(std::string("prepare: ") + sqlite3_errmsg(db_), rc));
+    }
+    if (s == nullptr) {
+        NOVAINFRA_THROW(SqliteError("prepare: empty SQL statement", SQLITE_MISUSE));
     }
     return Statement(s, lease_);
 }

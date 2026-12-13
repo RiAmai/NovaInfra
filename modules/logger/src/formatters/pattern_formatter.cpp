@@ -263,22 +263,32 @@ void PatternFormatter::format(const detail::LogMsg &msg, std::string &dst)
             case OpCode::MESSAGE:
                 dst.append(msg.message);
                 break;
-            case OpCode::WEEKDAY_SHORT:
-                dst.append(kDays[static_cast<std::size_t>(cachedTm_.tm_wday)]);
+            case OpCode::WEEKDAY_SHORT: {
+                const auto wday = static_cast<std::size_t>(cachedTm_.tm_wday);
+                dst.append(kDays[wday < kDays.size() ? wday : 0]);
                 break;
-            case OpCode::WEEKDAY_FULL:
-                dst.append(kFullDays[static_cast<std::size_t>(cachedTm_.tm_wday)]);
+            }
+            case OpCode::WEEKDAY_FULL: {
+                const auto wday = static_cast<std::size_t>(cachedTm_.tm_wday);
+                dst.append(kFullDays[wday < kFullDays.size() ? wday : 0]);
                 break;
-            case OpCode::MONTH_SHORT:
-                dst.append(kMonths[static_cast<std::size_t>(cachedTm_.tm_mon)]);
+            }
+            case OpCode::MONTH_SHORT: {
+                const auto mon = static_cast<std::size_t>(cachedTm_.tm_mon);
+                dst.append(kMonths[mon < kMonths.size() ? mon : 0]);
                 break;
-            case OpCode::MONTH_FULL:
-                dst.append(kFullMonths[static_cast<std::size_t>(cachedTm_.tm_mon)]);
+            }
+            case OpCode::MONTH_FULL: {
+                const auto mon = static_cast<std::size_t>(cachedTm_.tm_mon);
+                dst.append(kFullMonths[mon < kFullMonths.size() ? mon : 0]);
                 break;
-            case OpCode::DATE_TIME:
-                dst.append(kDays[static_cast<std::size_t>(cachedTm_.tm_wday)]);
+            }
+            case OpCode::DATE_TIME: {
+                const auto wday = static_cast<std::size_t>(cachedTm_.tm_wday);
+                const auto mon = static_cast<std::size_t>(cachedTm_.tm_mon);
+                dst.append(kDays[wday < kDays.size() ? wday : 0]);
                 dst.push_back(' ');
-                dst.append(kMonths[static_cast<std::size_t>(cachedTm_.tm_mon)]);
+                dst.append(kMonths[mon < kMonths.size() ? mon : 0]);
                 dst.push_back(' ');
                 appendIntegerPadded(cachedTm_.tm_mday, 2, dst);
                 dst.push_back(' ');
@@ -290,23 +300,28 @@ void PatternFormatter::format(const detail::LogMsg &msg, std::string &dst)
                 dst.push_back(' ');
                 appendInteger(cachedTm_.tm_year + 1900, dst);
                 break;
+            }
             case OpCode::COMMON_DATE_TIME:
                 formatCommonDateTime(msg, cachedTm_, dateTimeStates_[operation.argument], operation.size != 0,
                                      dst);
                 break;
-            case OpCode::YEAR_SHORT:
-                appendIntegerPadded(cachedTm_.tm_year % 100, 2, dst);
+            case OpCode::YEAR_SHORT: {
+                const int shortYear = ((cachedTm_.tm_year % 100) + 100) % 100;
+                appendIntegerPadded(shortYear, 2, dst);
                 break;
+            }
             case OpCode::YEAR:
                 appendInteger(cachedTm_.tm_year + 1900, dst);
                 break;
-            case OpCode::DATE_SHORT:
+            case OpCode::DATE_SHORT: {
+                const int shortYear = ((cachedTm_.tm_year % 100) + 100) % 100;
                 appendIntegerPadded(cachedTm_.tm_mon + 1, 2, dst);
                 dst.push_back('/');
                 appendIntegerPadded(cachedTm_.tm_mday, 2, dst);
                 dst.push_back('/');
-                appendIntegerPadded(cachedTm_.tm_year % 100, 2, dst);
+                appendIntegerPadded(shortYear, 2, dst);
                 break;
+            }
             case OpCode::MONTH:
                 appendIntegerPadded(cachedTm_.tm_mon + 1, 2, dst);
                 break;

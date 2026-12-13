@@ -141,6 +141,9 @@ void Statement::exec()
 {
     int rc = sqlite3_step(stmt_);
     if (rc != SQLITE_DONE && rc != SQLITE_ROW) {
+        if (stmt_) {
+            sqlite3_reset(stmt_);
+        }
         checkRc(rc, "exec");
     }
     checkRc(sqlite3_reset(stmt_), "reset after exec");
@@ -148,6 +151,17 @@ void Statement::exec()
 
 RowSet Statement::query()
 {
+    struct ResetGuard {
+        sqlite3_stmt *stmt;
+        bool active{true};
+        ~ResetGuard()
+        {
+            if (active && stmt) {
+                sqlite3_reset(stmt);
+            }
+        }
+    } guard{stmt_};
+
     RowSet rows;
     const int ncols = sqlite3_column_count(stmt_);
     std::vector<std::string> columnNames;
@@ -168,6 +182,7 @@ RowSet Statement::query()
     if (rc != SQLITE_DONE) {
         checkRc(rc, "query step");
     }
+    guard.active = false;
     checkRc(sqlite3_reset(stmt_), "reset after query");
     return rows;
 }
@@ -188,23 +203,25 @@ bool Statement::step()
 void Statement::reset()
 {
     if (stmt_) {
-        checkRc(sqlite3_reset(stmt_), "reset");
+        // sqlite3_reset always resets the statement; its return value merely
+        // replays the error from a failed prior sqlite3_step().
+        sqlite3_reset(stmt_);
     }
 }
 
 int Statement::columnInt(int col) const
 {
-    return sqlite3_column_int(stmt_, col);
+    return stmt_ ? sqlite3_column_int(stmt_, col) : 0;
 }
 
 Int64 Statement::columnInt64(int col) const
 {
-    return sqlite3_column_int64(stmt_, col);
+    return stmt_ ? sqlite3_column_int64(stmt_, col) : 0;
 }
 
 double Statement::columnDouble(int col) const
 {
-    return sqlite3_column_double(stmt_, col);
+    return stmt_ ? sqlite3_column_double(stmt_, col) : 0.0;
 }
 
 std::string Statement::columnText(int col) const
@@ -215,6 +232,9 @@ std::string Statement::columnText(int col) const
 
 std::string_view Statement::columnTextView(int col) const
 {
+    if (!stmt_) {
+        return {};
+    }
     const unsigned char *t = sqlite3_column_text(stmt_, col);
     if (!t) {
         return {};
@@ -225,16 +245,19 @@ std::string_view Statement::columnTextView(int col) const
 
 bool Statement::columnNull(int col) const
 {
-    return (sqlite3_column_type(stmt_, col) == SQLITE_NULL);
+    return !stmt_ || (sqlite3_column_type(stmt_, col) == SQLITE_NULL);
 }
 
 int Statement::columnCount() const
 {
-    return sqlite3_column_count(stmt_);
+    return stmt_ ? sqlite3_column_count(stmt_) : 0;
 }
 
 std::string Statement::columnName(int col) const
 {
+    if (!stmt_) {
+        return "";
+    }
     const char *n = sqlite3_column_name(stmt_, col);
     return n ? n : "";
 }

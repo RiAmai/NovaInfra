@@ -12,6 +12,7 @@
 #include "./macros.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -145,12 +146,15 @@ NOVAINFRA_INLINE SystemClock::time_point now() NOVAINFRA_NOEXCEPT
 }
 NOVAINFRA_INLINE std::tm localTime(const std::time_t &time_tt) NOVAINFRA_NOEXCEPT
 {
+    std::tm tm{};
 #ifdef _WIN32
-    std::tm tm;
-    ::localtime_s(&tm, &time_tt);
+    if (::localtime_s(&tm, &time_tt) != 0) {
+        tm = std::tm{};
+    }
 #else
-    std::tm tm;
-    ::localtime_r(&time_tt, &tm);
+    if (::localtime_r(&time_tt, &tm) == nullptr) {
+        tm = std::tm{};
+    }
 #endif
     return tm;
 }
@@ -163,12 +167,15 @@ NOVAINFRA_INLINE std::tm localTime() NOVAINFRA_NOEXCEPT
 
 NOVAINFRA_INLINE std::tm gmTime(const std::time_t &time_tt) NOVAINFRA_NOEXCEPT
 {
+    std::tm tm{};
 #ifdef _WIN32
-    std::tm tm;
-    ::gmtime_s(&tm, &time_tt);
+    if (::gmtime_s(&tm, &time_tt) != 0) {
+        tm = std::tm{};
+    }
 #else
-    std::tm tm;
-    ::gmtime_r(&time_tt, &tm);
+    if (::gmtime_r(&time_tt, &tm) == nullptr) {
+        tm = std::tm{};
+    }
 #endif
     return tm;
 }

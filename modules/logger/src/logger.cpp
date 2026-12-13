@@ -159,10 +159,11 @@ void Logger::errHandler(const std::string &msg) NOVAINFRA_NOEXCEPT
                        stderr);
         })
     } else {
-        static std::mutex mutex;
+        // Intentionally leaked so late static destructors never lock a destroyed mutex.
+        static auto *mutex = new std::mutex();
         static SystemTimePoint lastReportTime;
         static size_t errCnt = 0;
-        std::lock_guard<std::mutex> lk{mutex};
+        std::lock_guard<std::mutex> lk{*mutex};
         auto now = SystemClock::now();
         errCnt++;
         if (now - lastReportTime < std::chrono::seconds(1)) {

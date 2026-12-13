@@ -774,3 +774,70 @@ TEST(EventBus, AccountingStaysConsistentWithFlakyExecutor)
     EXPECT_EQ(stats.queued, 0U);
     EXPECT_EQ(stats.active, 0U);
 }
+
+TEST(EventBus, ShutdownDrainDoesNotDeadlockWhenRacingWithRescheduleStalled)
+{
+    std::promise<void> inFirstSubmit;
+    std::promise<void> finishFirstSubmit;
+    auto finishFirstFuture = finishFirstSubmit.get_future().share();
+    std::promise<void> inRescheduleSubmit;
+    std::promise<void> allowSubmitReturn;
+    auto releaseFuture = allowSubmitReturn.get_future().share();
+
+    std::atomic<int> phase{0};
+    EventBusOptions raceOptions;
+    raceOptions.executor = [&](std::function<void()>) {
+        const int p = ++phase;
+        if (p == 1) {
+            inFirstSubmit.set_value();
+            finishFirstFuture.wait();
+            return false;  // reject first submit after second event was queued -> stalled!
+        }
+        if (p == 2) {
+            // Inside rescheduleStalled() called from enqueue().
+            inRescheduleSubmit.set_value();
+            releaseFuture.wait();
+            return false;  // reject after shutdown(DRAIN) already started waiting!
+        }
+        return false;
+    };
+
+    EventBus bus(raceOptions);
+    auto sub = bus.subscribe<Number>([](const Number &) {});
+
+    // Thread A triggers call 1 and pauses in submit() with channel.scheduled == true.
+    std::thread pub1([&] { EXPECT_EQ(bus.publishAsync(Number{1}), AsyncPublishStatus::EXECUTOR_REJECTED); });
+    ASSERT_EQ(inFirstSubmit.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    // Queue event 2 while channel.scheduled == true -> immediately ACCEPTED.
+    EXPECT_EQ(bus.publishAsync(Number{2}), AsyncPublishStatus::ACCEPTED);
+
+    // Let call 1 reject: event 1 is withdrawn, event 2 remains stranded (maybeStalled == true).
+    finishFirstSubmit.set_value();
+    pub1.join();
+
+    // Thread B calls publishAsync -> enters rescheduleStalled(lock, nullptr) -> pauses in call 2.
+    std::thread pub3([&] { EXPECT_EQ(bus.publishAsync(Number{3}), AsyncPublishStatus::STOPPED); });
+    ASSERT_EQ(inRescheduleSubmit.get_future().wait_for(std::chrono::seconds(5)), std::future_status::ready);
+
+    // Thread C calls shutdown(DRAIN) while pub3 is inside rescheduleStalled().
+    std::promise<void> shutdownDone;
+    auto shutdownFuture = shutdownDone.get_future();
+    std::thread stopper([&] {
+        bus.shutdown(ShutdownMode::DRAIN);
+        shutdownDone.set_value();
+    });
+
+    // Give stopper time to enter idle.wait(), then let call 2 fail.
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    allowSubmitReturn.set_value();
+
+    ASSERT_EQ(shutdownFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    pub3.join();
+    stopper.join();
+
+    const auto stats = bus.stats();
+    EXPECT_EQ(stats.queued, 0U);
+    EXPECT_EQ(stats.active, 0U);
+    EXPECT_EQ(stats.accepted, stats.delivered + stats.dropped);
+}

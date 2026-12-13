@@ -78,6 +78,9 @@ public:
     CircularQueue(CircularQueue &&other) NOVAINFRA_NOEXCEPT { copyMoveable(std::move(other)); }
     CircularQueue &operator=(CircularQueue &&other) NOVAINFRA_NOEXCEPT
     {
+        if (this == &other) {
+            return *this;
+        }
         copyMoveable(std::move(other));
         return *this;
     }

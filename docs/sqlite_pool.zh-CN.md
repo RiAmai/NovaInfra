@@ -278,7 +278,8 @@ auto latest = pool.lastHealthCheck();
 
 `HealthCheckResult` 包含 `checked`、`healthy`、`replaced`、`failed` 和 `skippedBusy`。健康检查会跳过正在使用的
 reader，writer 正在执行写操作时也不会被抢占。失效连接会被关闭并按原配置重建，重建失败的槽位在后续检查中
-继续重试。`lastHealthCheck()` 只保留最近一轮的结果，监控应使用累计值 `healthCheckTotals()`；后台检查遇到
+继续重试。如果关闭了后台健康检查（`healthCheckIntervalMs == 0`）且已没有任何健康或使用中的连接，`read()`/`write()`
+会立即抛出 `SqliteError(SQLITE_CANTOPEN)`，避免在手动调用 `checkHealth()` 重建之前永久阻塞。`lastHealthCheck()` 只保留最近一轮的结果，监控应使用累计值 `healthCheckTotals()`；后台检查遇到
 无法重建的连接时也会通过 `onError` 报告。
 
 不需要后台监控时设置：

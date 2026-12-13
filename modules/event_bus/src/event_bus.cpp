@@ -224,6 +224,7 @@ struct State::Impl : std::enable_shared_from_this<State::Impl> {
                 pending.emplace_back(entry.first, channel.generation);
             }
         }
+        std::vector<std::deque<Envelope>> localRetired;
         for (const auto &item : pending) {
             lock.unlock();
             const bool accepted = submit(item.first, item.second);
@@ -237,11 +238,12 @@ struct State::Impl : std::enable_shared_from_this<State::Impl> {
                 continue;
             }
             channel.scheduled = false;
-            if (retired) {
+            if (retired || !accepting) {
                 stats.dropped += channel.queue.size();
                 stats.queued -= channel.queue.size();
-                retired->emplace_back();
-                retired->back().swap(channel.queue);
+                auto &bucket = retired ? *retired : localRetired;
+                bucket.emplace_back();
+                bucket.back().swap(channel.queue);
             } else if (!channel.queue.empty()) {
                 maybeStalled = true;
             }
@@ -249,6 +251,11 @@ struct State::Impl : std::enable_shared_from_this<State::Impl> {
         if (!pending.empty()) {
             capacity.notify_all();
             idle.notify_all();
+        }
+        if (!localRetired.empty()) {
+            lock.unlock();
+            localRetired.clear();
+            lock.lock();
         }
     }
 
