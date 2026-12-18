@@ -568,7 +568,7 @@ cmake -S . -B build/config \
 ### Using it from an external project
 
 ```cmake
-find_package(NovaInfra CONFIG REQUIRED COMPONENTS Config)
+find_package(NovaInfra 0.3 CONFIG REQUIRED COMPONENTS Config)
 
 add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE NovaInfra::Config)

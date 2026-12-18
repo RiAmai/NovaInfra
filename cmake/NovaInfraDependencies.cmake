@@ -42,39 +42,49 @@ endfunction()
 
 # fmt: provides fmt::fmt, linked PUBLIC by the Logger.
 function(novainfra_require_fmt)
-    if(TARGET fmt::fmt)
-        return()
-    endif()
-
-    if(NOT NOVAINFRA_FETCH_DEPS)
+    if(NOT TARGET fmt::fmt AND NOT NOVAINFRA_FETCH_DEPS)
         find_package(fmt ${NOVAINFRA_FMT_MIN_VERSION} CONFIG REQUIRED)
-        return()
-    endif()
-
-    # When fmt is built from source it must be installed next to NovaInfra,
-    # because the installed Logger target refers to fmt::fmt.
-    set(FMT_INSTALL ${NOVAINFRA_INSTALL})
-    set(FMT_DOC OFF)
-    set(FMT_TEST OFF)
-    FetchContent_Declare(
-        fmt
-        URL https://github.com/fmtlib/fmt/archive/refs/tags/12.2.0.zip
-        URL_HASH SHA256=8bc0dfbeccc1ba96dc9c0f9bf0bbc95f3c7a35308122618638c5755f389e5e72
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-        FIND_PACKAGE_ARGS ${NOVAINFRA_FMT_MIN_VERSION} CONFIG
-    )
-    FetchContent_MakeAvailable(fmt)
-
-    if(TARGET fmt AND NOT BUILD_SHARED_LIBS)
-        # Keep a static fmt's symbols out of NovaInfra's shared objects.
-        set_target_properties(fmt PROPERTIES
-            CXX_VISIBILITY_PRESET hidden
-            VISIBILITY_INLINES_HIDDEN ON
-            POSITION_INDEPENDENT_CODE ON
+    elseif(NOT TARGET fmt::fmt)
+        # When fmt is built from source it must be installed next to NovaInfra,
+        # because the installed Logger target refers to fmt::fmt.
+        set(FMT_INSTALL ${NOVAINFRA_INSTALL})
+        set(FMT_DOC OFF)
+        set(FMT_TEST OFF)
+        FetchContent_Declare(
+            fmt
+            URL https://github.com/fmtlib/fmt/archive/refs/tags/12.2.0.zip
+            URL_HASH SHA256=8bc0dfbeccc1ba96dc9c0f9bf0bbc95f3c7a35308122618638c5755f389e5e72
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            FIND_PACKAGE_ARGS ${NOVAINFRA_FMT_MIN_VERSION} CONFIG
         )
+        FetchContent_MakeAvailable(fmt)
+
+        if(TARGET fmt AND NOT BUILD_SHARED_LIBS)
+            # Keep a static fmt's symbols out of NovaInfra's shared objects.
+            set_target_properties(fmt PROPERTIES
+                CXX_VISIBILITY_PRESET hidden
+                VISIBILITY_INLINES_HIDDEN ON
+                POSITION_INDEPENDENT_CODE ON
+            )
+        endif()
+
+        _novainfra_mark_system(fmt::fmt)
     endif()
 
-    _novainfra_mark_system(fmt::fmt)
+    # Source targets carry VERSION. Imported packages normally set fmt_VERSION.
+    get_target_property(_version fmt::fmt VERSION)
+    if(NOT _version)
+        set(_version "${fmt_VERSION}")
+    endif()
+    if(_version AND _version VERSION_LESS NOVAINFRA_FMT_MIN_VERSION)
+        message(FATAL_ERROR "Logger requires fmt >= ${NOVAINFRA_FMT_MIN_VERSION}, found ${_version}")
+    endif()
+    if(NOVAINFRA_INSTALL)
+        if(NOT _version MATCHES "^([0-9]+)")
+            message(FATAL_ERROR "Installing Logger requires fmt::fmt VERSION or fmt_VERSION")
+        endif()
+        set(NOVAINFRA_FMT_MAJOR "${CMAKE_MATCH_1}" PARENT_SCOPE)
+    endif()
 endfunction()
 
 # toml++: header-only, used privately by Config. Provides novainfra_tomlplusplus,
@@ -100,7 +110,10 @@ function(novainfra_require_tomlplusplus)
 
     add_library(novainfra_tomlplusplus INTERFACE)
     if(TARGET tomlplusplus::tomlplusplus)
-        target_link_libraries(novainfra_tomlplusplus INTERFACE tomlplusplus::tomlplusplus)
+        # Distribution targets can force shared mode. Config embeds the parser
+        # with exceptions disabled and only needs the package's headers.
+        target_include_directories(novainfra_tomlplusplus SYSTEM INTERFACE
+            "$<TARGET_PROPERTY:tomlplusplus::tomlplusplus,INTERFACE_INCLUDE_DIRECTORIES>")
     else()
         # Downloaded single header. Expose it under the same <toml++/toml.hpp>
         # path the installed package uses.

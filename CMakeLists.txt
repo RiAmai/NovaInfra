@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(NovaInfra VERSION 0.2.0 LANGUAGES CXX)
+project(NovaInfra VERSION 0.3.0 LANGUAGES CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
     message(FATAL_ERROR "NovaInfra only supports Linux")
@@ -221,12 +221,12 @@ if(NOVAINFRA_INSTALL)
         COMPATIBILITY ${_novainfra_compatibility}
     )
 
-    install(
-        EXPORT NovaInfraTargets
-        FILE NovaInfraTargets.cmake
-        NAMESPACE NovaInfra::
-        DESTINATION "${NOVAINFRA_INSTALL_CMAKEDIR}"
-    )
+    foreach(_component IN LISTS NOVAINFRA_BUILT_COMPONENTS)
+        install(EXPORT NovaInfra${_component}Targets
+            FILE NovaInfra${_component}Targets.cmake
+            NAMESPACE NovaInfra::
+            DESTINATION "${NOVAINFRA_INSTALL_CMAKEDIR}")
+    endforeach()
     install(
         FILES
         "${CMAKE_CURRENT_BINARY_DIR}/NovaInfraConfig.cmake"
@@ -239,6 +239,10 @@ if(NOVAINFRA_INSTALL)
         "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
         DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/NovaInfra"
     )
+endif()
+
+if(NOVAINFRA_BUILD_EXAMPLES AND NOT NOVAINFRA_NO_EXCEPTIONS)
+    add_subdirectory(examples/combinations)
 endif()
 
 if(NOVAINFRA_BUILD_TESTS)

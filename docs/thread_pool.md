@@ -56,6 +56,7 @@ return values themselves.
 
 ```cpp
 #include <novainfra/thread_pool/thread_pool.h>
+#include <cassert>
 
 novainfra::threadpool::ThreadPoolOptions options;
 options.workerCount = 4;
@@ -85,7 +86,7 @@ so a task cannot silently modify a copy:
 ```cpp
 int counter = 0;
 pool.submit([](int value) { return value + 1; }, counter);  // copies counter
-pool.submit([](int &value) { ++value; }, std::ref(counter)); // explicit reference
+pool.submit([](int &value) { ++value; }, std::ref(counter)).get(); // explicit reference
 // pool.submit([](int &value) { ++value; }, counter);       // compile error: needs std::ref
 ```
 

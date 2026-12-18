@@ -63,7 +63,7 @@ global executor, logger or configuration service.
 target:
 
 ```cmake
-find_package(NovaInfra CONFIG REQUIRED)
+find_package(NovaInfra 0.3 CONFIG REQUIRED COMPONENTS Core)
 target_link_libraries(my_app PRIVATE NovaInfra::Core)
 ```
 

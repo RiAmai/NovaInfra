@@ -54,7 +54,7 @@ function(add_sqlite_amalgamation target_name extra_defs extra_libs)
     endif()
 
     if(NOVAINFRA_INSTALL)
-        install(TARGETS ${target_name} EXPORT NovaInfraTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(TARGETS ${target_name} EXPORT NovaInfraSqlitePoolTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
         install(FILES "${_hdr}" DESTINATION "${NOVAINFRA_SQLITE_BUNDLED_INCLUDEDIR}")
     endif()
 endfunction()
@@ -73,10 +73,7 @@ function(resolve_sqlcipher_crypto out_def out_lib)
     endif()
 endfunction()
 
-# Resolve the SQLite backend. NOVAINFRA_SQLITE_DEPENDENCY tells the package
-# config file how to find the same backend for consumers.
-set(NOVAINFRA_SQLITE_DEPENDENCY "")
-set(NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY "")
+# Resolve the SQLite backend.
 set(_use_cipher FALSE)
 set(_sqlite_target "")
 
@@ -89,7 +86,6 @@ if(NOVAINFRA_SQLITE_BACKEND STREQUAL "sqlcipher" OR NOVAINFRA_SQLITE_BACKEND STR
     if(TARGET PkgConfig::NovaInfraSQLCipher)
         message(STATUS "Using system SQLCipher ${NovaInfraSQLCipher_VERSION} (pkg-config)")
         set(_sqlite_target PkgConfig::NovaInfraSQLCipher)
-        set(NOVAINFRA_SQLITE_DEPENDENCY "sqlcipher")
         set(_use_cipher TRUE)
     else()
         find_library(_sqlcipher_lib NAMES sqlcipher)
@@ -102,7 +98,6 @@ if(NOVAINFRA_SQLITE_BACKEND STREQUAL "sqlcipher" OR NOVAINFRA_SQLITE_BACKEND STR
                 INTERFACE_INCLUDE_DIRECTORIES "${_sqlcipher_inc}"
                 INTERFACE_LINK_LIBRARIES "${_sqlcipher_lib}")
             set(_sqlite_target NovaInfraSQLCipher)
-            set(NOVAINFRA_SQLITE_DEPENDENCY "sqlcipher")
             set(_use_cipher TRUE)
         elseif(NOVAINFRA_SQLITE_BACKEND STREQUAL "sqlcipher")
             message(STATUS "No system SQLCipher found - compiling bundled amalgamation "
@@ -110,9 +105,6 @@ if(NOVAINFRA_SQLITE_BACKEND STREQUAL "sqlcipher" OR NOVAINFRA_SQLITE_BACKEND STR
             resolve_sqlcipher_crypto(_cipher_def _cipher_lib)
             add_sqlite_amalgamation(novainfra_sqlcipher_amalgamation "SQLITE_HAS_CODEC;${_cipher_def}" "${_cipher_lib}")
             set(_sqlite_target novainfra_sqlcipher_amalgamation)
-            if(NOVAINFRA_SQLCIPHER_CRYPTO STREQUAL "openssl")
-                set(NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY "OpenSSL")
-            endif()
             set(_use_cipher TRUE)
         elseif(NOVAINFRA_SQLITE_REQUIRE_ENCRYPTION)
             message(FATAL_ERROR
@@ -135,7 +127,6 @@ if(NOT _use_cipher)
     if(SQLite3_FOUND)
         message(STATUS "Using system SQLite ${SQLite3_VERSION}")
         set(_sqlite_target SQLite::SQLite3)
-        set(NOVAINFRA_SQLITE_DEPENDENCY "SQLite3")
     else()
         find_package(PkgConfig QUIET)
         if(PkgConfig_FOUND)
@@ -145,7 +136,6 @@ if(NOT _use_cipher)
         if(TARGET PkgConfig::NovaInfraSQLite3)
             message(STATUS "Using system SQLite ${NovaInfraSQLite3_VERSION} (pkg-config)")
             set(_sqlite_target PkgConfig::NovaInfraSQLite3)
-            set(NOVAINFRA_SQLITE_DEPENDENCY "sqlite-pkg")
         else()
             message(STATUS "No system SQLite found - compiling bundled amalgamation")
             add_sqlite_amalgamation(novainfra_sqlite3_amalgamation "" "")
@@ -154,8 +144,14 @@ if(NOT _use_cipher)
     endif()
 endif()
 
-set(NOVAINFRA_SQLITE_DEPENDENCY "${NOVAINFRA_SQLITE_DEPENDENCY}" PARENT_SCOPE)
-set(NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY "${NOVAINFRA_SQLITE_CRYPTO_DEPENDENCY}" PARENT_SCOPE)
+# Only external targets need discovery. The bundled library travels with SqlitePool.
+if(_sqlite_target MATCHES "_amalgamation$")
+    if(_use_cipher AND NOVAINFRA_SQLCIPHER_CRYPTO STREQUAL "openssl")
+        set(NOVAINFRA_SQLITE_REQUIRED_TARGET OpenSSL::Crypto PARENT_SCOPE)
+    endif()
+else()
+    set(NOVAINFRA_SQLITE_REQUIRED_TARGET "${_sqlite_target}" PARENT_SCOPE)
+endif()
 
 if(NOVAINFRA_SQLITE_REQUIRE_ENCRYPTION AND NOT _use_cipher)
     message(FATAL_ERROR

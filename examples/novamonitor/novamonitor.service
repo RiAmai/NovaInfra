@@ -1,0 +1,22 @@
+[Unit]
+Description=NovaInfra host metrics reference service
+After=local-fs.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=novamonitor
+StateDirectoryMode=0750
+UMask=0027
+WorkingDirectory=/var/lib/novamonitor
+ExecStart=/usr/local/bin/novamonitor --config /etc/novamonitor.toml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

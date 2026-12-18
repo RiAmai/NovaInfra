@@ -12,6 +12,9 @@ SQLite 访问等模块，每个模块都可以单独接入。
 > NovaInfra 尚未到 1.0：每个 0.x 次版本都可能破坏 API 和 ABI，升级前请先查阅
 > 各模块文档与提交记录。
 
+0.3.0 功能范围已冻结。[发布说明](docs/releases/0.3.0.zh-CN.md)记录升级方式和验证结果，
+[发布检查清单](docs/releases/0.3.0-checklist.zh-CN.md)列出验收状态和待办发布步骤。
+
 ## 模块
 
 | 模块 | CMake target | 主要能力 | 文档 |
@@ -72,11 +75,14 @@ graph TD
 
 ## 快速开始
 
+想先看看模块怎么配合？从[组合示例和 0.2 升级指南](docs/combinations.zh-CN.md)入手。
+要在 Linux 主机上采集负载和内存，按 [NovaMonitor 部署指南](docs/novamonitor.zh-CN.md)写入第一条 SQLite 记录。
+
 ### 构建和测试
 
 仓库提供以下 Ninja preset：`linux-ninja-debug`、`linux-ninja-release`、`linux-ninja-shared`（动态库）、
 `linux-ninja-asan`、`linux-ninja-tsan`，以及 `linux-ninja-offline`（不下载，所有依赖须已安装）。
-preset 默认开启测试和 `-Werror`。
+这些预设需要 Ninja，默认开启测试和 `-Werror`。
 
 ```bash
 cmake --preset linux-ninja-debug
@@ -93,7 +99,7 @@ Release 构建和安装：
 ```bash
 cmake --preset linux-ninja-release
 cmake --build --preset build-linux-ninja-release
-cmake --install build/linux-ninja-release --prefix /opt/novainfra
+cmake --install build/linux-ninja-release --prefix "$PWD/build/prefix-release"
 ```
 
 使用 preset 时默认安装到 `install/<preset>`；直接用 `cmake` 构建时使用标准的 `CMAKE_INSTALL_PREFIX`
@@ -107,32 +113,34 @@ cmake --install build/linux-ninja-release --prefix /opt/novainfra
 
 ### 在外部项目中使用
 
-安装后通过 `find_package` 获取导出的 CMake targets：
+在新目录中把下文的 Logger 示例保存为 `main.cpp`，再创建以下 `CMakeLists.txt`。
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)
 project(example LANGUAGES CXX)
 
-find_package(NovaInfra 0.2 CONFIG REQUIRED COMPONENTS Logger ThreadPool)
+find_package(NovaInfra 0.3 CONFIG REQUIRED COMPONENTS Logger ThreadPool)
 
 add_executable(example main.cpp)
 target_compile_features(example PRIVATE cxx_std_17)
 target_link_libraries(example PRIVATE NovaInfra::Logger NovaInfra::ThreadPool)
 ```
 
-如果安装位置不在系统搜索路径中，将安装前缀加入 `CMAKE_PREFIX_PATH`：
+将下方路径替换为实际的 Release 安装前缀，在示例目录中构建并运行。
 
 ```bash
 cmake -S . -B build -G Ninja \
-  -DCMAKE_PREFIX_PATH=/path/to/NovaInfra/install/novainfra
+  -DCMAKE_PREFIX_PATH=/path/to/NovaInfra/build/prefix-release
+cmake --build build
+./build/example
 ```
 
-`COMPONENTS` 可省略；请求的组件不在本次安装中时，`find_package` 会失败并给出明确提示。版本匹配遵循
-0.x 规则：0.2 只接受 0.2.x。
+`COMPONENTS` 只加载指定模块和 Core。例如，只请求 ThreadPool 时，无需在应用构建环境中安装 fmt 或 SQLite。
+省略组件列表会加载安装包中的全部模块。缺少必需组件时配置失败。可选组件可用 `OPTIONAL_COMPONENTS` 声明，
+再检查 `NovaInfra_<组件名>_FOUND`。指定 0.3 时只匹配 0.3.x。
 
-模块的公共头文件和依赖会通过导出的 target 传递。Logger 以 PUBLIC 方式链接 `fmt::fmt`：如果
-NovaInfra 构建时使用的是已安装的 fmt，使用方的 `CMAKE_PREFIX_PATH` 中也要能找到同一个 fmt；如果是
-NovaInfra 自己下载的 fmt，它会随 NovaInfra 一起安装。
+导出的目标会传递所需的头文件路径和依赖。Logger 公开链接 `fmt::fmt`，使用方需要匹配构建 Logger 时的 fmt 主版本。
+若构建时使用了外部 fmt，请确保使用方也能找到它。NovaInfra 下载的 fmt 会随库一起安装。
 
 也可以通过 `add_subdirectory()` 或 `FetchContent` 从源码使用 NovaInfra。作为子项目时只构建库本身，
 测试、示例和安装规则默认关闭。
@@ -168,7 +176,7 @@ int main()
 
 int main()
 {
-    novainfra::threadpool::ThreadPool pool({4, 1024, {}});
+    novainfra::threadpool::ThreadPool pool({4, 1024, {}, {}});
     auto result = pool.submit([](int value) { return value * 2; }, 21);
     pool.post([] { /* fire-and-forget task */ });
     return result.get() == 42 ? 0 : 1;
@@ -176,6 +184,8 @@ int main()
 ```
 
 ### Config
+
+在程序的工作目录中创建 `app.toml`，写入一行 `server.port = 8080`。
 
 ```cpp
 #include <novainfra/config/config.h>
@@ -211,10 +221,12 @@ struct DeviceState { int value = 0; };
 int main()
 {
     novainfra::eventbus::EventBus bus;
-    auto subscription = bus.subscribe<DeviceState>([](const DeviceState &state) {
-        // 在发布线程处理事件。
+    int received = 0;
+    auto subscription = bus.subscribe<DeviceState>([&received](const DeviceState &state) {
+        received = state.value;
     });
     bus.publish(DeviceState{42});
+    return received == 42 ? 0 : 1;
 }
 ```
 
@@ -253,7 +265,7 @@ cmake -S . -B build/minimal -G Ninja \
 | `NOVAINFRA_SQLCIPHER_CRYPTO` | `openssl` | 编译内置 SQLCipher amalgamation 时使用的加密库 |
 
 影响 ABI 的选项。它们会改变公共头文件中的代码，因此记录在生成的 `<novainfra/core/build_config.h>`
-和内联 ABI 命名空间中（例如 `novainfra::v0_2_notid`）。针对不同配置的 NovaInfra 编译出的代码会在
+和内联 ABI 命名空间中（例如 `novainfra::v0_3_notid`）。针对不同配置的 NovaInfra 编译出的代码会在
 链接时报错，而不是在运行时出问题：
 
 | 选项 | 默认值 | 说明 |
@@ -266,7 +278,7 @@ cmake -S . -B build/minimal -G Ninja \
 | `NOVAINFRA_PREVENT_CHILD_FD` | `ON` | 以 `O_CLOEXEC` 打开日志文件，`fork()`+`exec()` 的子进程不会继承 |
 
 动态库构建（`BUILD_SHARED_LIBS=ON`）默认隐藏符号，只导出公共 API，并使用带版本号的 SONAME，
-例如 `libnovainfra_logger.so.0.2`。
+例如 `libnovainfra_logger.so.0.3`。
 
 ### Benchmark
 
@@ -296,6 +308,9 @@ NovaInfra/
 │   ├── sqlite_pool/
 │   ├── event_bus/
 │   └── state_machine/
+├── examples/
+│   ├── combinations/
+│   └── novamonitor/
 ├── docs/
 ├── cmake/
 ├── tests/            # 打包与安装集成测试

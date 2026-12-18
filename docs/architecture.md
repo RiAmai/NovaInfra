@@ -62,6 +62,7 @@ graph TD
     Config[Config]
 
     Logger --> Core
+    Config --> Core
     Pool --> Core
     Bus --> Core
     SM --> Core
@@ -101,6 +102,8 @@ flowchart LR
 
 A typical application turns input into typed events and publishes them on the EventBus. Asynchronous work runs on the ThreadPool, the StateMachine handles state changes, data that must persist goes to SqlitePool, and every stage logs through Logger. This is only a suggested combination; each module also works on its own.
 
+[NovaMonitor](novamonitor.md) combines these modules in the application. The main thread samples metrics, applies configuration changes and drives the synchronous state machine. EventBus dispatches measurements in order on an injected ThreadPool. A subscriber writes them to SQLite. This keeps service policy out of the libraries.
+
 ## Build, install and test
 
 The top-level CMake project enables modules with these options:
@@ -117,14 +120,14 @@ Each module exports one CMake target, for example `NovaInfra::Logger`, `NovaInfr
 After installation, applications get the exported targets through `find_package(NovaInfra)` and can request only the modules they need with `COMPONENTS`:
 
 ```cmake
-find_package(NovaInfra 0.2 CONFIG REQUIRED COMPONENTS ThreadPool SqlitePool)
+find_package(NovaInfra 0.3 CONFIG REQUIRED COMPONENTS ThreadPool SqlitePool)
 target_link_libraries(my_app PRIVATE NovaInfra::ThreadPool NovaInfra::SqlitePool)
 ```
 
 ### Versioning and ABI
 
-- Versions follow SemVer. Before 1.0, every 0.x minor release may break the API/ABI: `find_package(NovaInfra 0.2)` accepts only 0.2.x, and the shared library SONAME is `libnovainfra_<module>.so.0.2`.
-- All symbols live in an inline ABI namespace (for example `novainfra::v0_2`). Build options that change public header code (`NOVAINFRA_NO_EXCEPTIONS`, `NOVAINFRA_NO_TLS`, `NOVAINFRA_NO_THREAD_ID` and others) are recorded in the generated `<novainfra/core/build_config.h>` and appended to the ABI tag (for example `novainfra::v0_2_notid`; `NOVAINFRA_PREVENT_CHILD_FD` is on by default, and turning it off appends `_inheritfd`). Mixing differently configured builds fails at link time. Source code still writes `novainfra::log::Logger`.
+- Versions follow SemVer. Before 1.0, every 0.x minor release may break the API/ABI: `find_package(NovaInfra 0.3)` accepts only 0.3.x, and the shared library SONAME is `libnovainfra_<module>.so.0.3`.
+- All symbols live in an inline ABI namespace (for example `novainfra::v0_3`). Build options that change public header code (`NOVAINFRA_NO_EXCEPTIONS`, `NOVAINFRA_NO_TLS`, `NOVAINFRA_NO_THREAD_ID` and others) are recorded in the generated `<novainfra/core/build_config.h>` and appended to the ABI tag (for example `novainfra::v0_3_notid`; `NOVAINFRA_PREVENT_CHILD_FD` is on by default, and turning it off appends `_inheritfd`). Mixing differently configured builds fails at link time. Source code still writes `novainfra::log::Logger`.
 - Shared libraries hide symbols by default and export only the public API marked with `NOVAINFRA_<MODULE>_API`; symbols from dependencies such as fmt and toml++ are not exported.
 - Flags such as sanitizers and `-Werror` apply only to NovaInfra's own build and are not passed to consumers through the exported targets.
 

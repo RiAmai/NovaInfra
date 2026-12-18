@@ -1,0 +1,13 @@
+[sampling]
+interval_ms = 5000
+
+[storage]
+path = "novamonitor.db"
+retention_days = 7
+
+[executor]
+workers = 2
+capacity = 16
+
+[logging]
+level = "info"

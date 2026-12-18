@@ -15,6 +15,10 @@ process.
 > NovaInfra is pre-1.0: every 0.x minor release may break the API and ABI. Review the
 > module docs and commit history before upgrading.
 
+The 0.3.0 feature scope is frozen. Read the [release notes](docs/releases/0.3.0.md) for
+migration and validation results, and the [release checklist](docs/releases/0.3.0-checklist.md)
+for the remaining publishing steps.
+
 ## Modules
 
 | Module | CMake target | Key capabilities | Docs |
@@ -81,12 +85,15 @@ data flow, and per-module design notes.
 
 ## Quick Start
 
+Start with the [module combinations and 0.2 migration guide](docs/combinations.md).
+To capture Linux load and memory in SQLite, follow the [NovaMonitor guide](docs/novamonitor.md).
+
 ### Build and Test
 
 The repository provides Ninja presets: `linux-ninja-debug`, `linux-ninja-release`,
 `linux-ninja-shared` (shared libraries), `linux-ninja-asan`, `linux-ninja-tsan`, and
-`linux-ninja-offline` (no downloads; all dependencies must be installed). Presets enable
-tests and `-Werror`.
+`linux-ninja-offline` (no downloads; all dependencies must be installed). These presets require
+Ninja and enable tests and `-Werror`.
 
 ```bash
 cmake --preset linux-ninja-debug
@@ -103,7 +110,7 @@ Release build and install:
 ```bash
 cmake --preset linux-ninja-release
 cmake --build --preset build-linux-ninja-release
-cmake --install build/linux-ninja-release --prefix /opt/novainfra
+cmake --install build/linux-ninja-release --prefix "$PWD/build/prefix-release"
 ```
 
 Presets install into `install/<preset>` by default; plain `cmake` builds use the standard
@@ -117,35 +124,37 @@ mapping". Run the TSan tests with `setarch "$(uname -m)" -R ctest ...` or lower 
 
 ### Use in an External Project
 
-After installation, obtain the exported CMake targets via `find_package`:
+In a new directory, save the Logger example below as `main.cpp` and create this `CMakeLists.txt`.
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)
 project(example LANGUAGES CXX)
 
-find_package(NovaInfra 0.2 CONFIG REQUIRED COMPONENTS Logger ThreadPool)
+find_package(NovaInfra 0.3 CONFIG REQUIRED COMPONENTS Logger ThreadPool)
 
 add_executable(example main.cpp)
 target_compile_features(example PRIVATE cxx_std_17)
 target_link_libraries(example PRIVATE NovaInfra::Logger NovaInfra::ThreadPool)
 ```
 
-If the install location is not on the system search path, add the install prefix to
-`CMAKE_PREFIX_PATH`:
+Replace the path below with your Release install prefix and run these commands in the example directory.
 
 ```bash
 cmake -S . -B build -G Ninja \
-  -DCMAKE_PREFIX_PATH=/path/to/NovaInfra/install/novainfra
+  -DCMAKE_PREFIX_PATH=/path/to/NovaInfra/build/prefix-release
+cmake --build build
+./build/example
 ```
 
-`COMPONENTS` is optional; a requested component that the installation does not contain makes
-`find_package` fail with a clear message. Version matching follows the 0.x rule: 0.2 only
-accepts 0.2.x.
+`COMPONENTS` loads the requested modules and Core. A ThreadPool-only consumer needs neither
+fmt nor SQLite. Omit the list to load every installed module. Missing required components
+fail configuration. For optional ones, use `OPTIONAL_COMPONENTS` and check
+`NovaInfra_<Component>_FOUND`. A request for 0.3 matches only 0.3.x.
 
 A module's public headers and dependencies are propagated through the exported targets.
-Logger links `fmt::fmt` publicly: if NovaInfra found an installed fmt, that same fmt must be
-on the consumer's `CMAKE_PREFIX_PATH`; if NovaInfra downloaded fmt, it is installed alongside
-NovaInfra.
+Logger links `fmt::fmt` publicly. Use the same fmt major version used to build Logger.
+If the build used an external fmt, make sure the consumer can find it too. A downloaded
+fmt is installed alongside NovaInfra.
 
 NovaInfra can also be consumed from source with `add_subdirectory()` or `FetchContent`. As a
 subproject it builds only the libraries: tests, examples and install rules default to OFF.
@@ -181,7 +190,7 @@ int main()
 
 int main()
 {
-    novainfra::threadpool::ThreadPool pool({4, 1024, {}});
+    novainfra::threadpool::ThreadPool pool({4, 1024, {}, {}});
     auto result = pool.submit([](int value) { return value * 2; }, 21);
     pool.post([] { /* fire-and-forget task */ });
     return result.get() == 42 ? 0 : 1;
@@ -189,6 +198,8 @@ int main()
 ```
 
 ### Config
+
+Create `app.toml` in the working directory with one line, `server.port = 8080`.
 
 ```cpp
 #include <novainfra/config/config.h>
@@ -224,10 +235,12 @@ struct DeviceState { int value = 0; };
 int main()
 {
     novainfra::eventbus::EventBus bus;
-    auto subscription = bus.subscribe<DeviceState>([](const DeviceState &state) {
-        // Handle the event on the publishing thread.
+    int received = 0;
+    auto subscription = bus.subscribe<DeviceState>([&received](const DeviceState &state) {
+        received = state.value;
     });
     bus.publish(DeviceState{42});
+    return received == 42 ? 0 : 1;
 }
 ```
 
@@ -269,7 +282,7 @@ Project options:
 
 ABI-affecting options. They change code in public headers, so they are recorded in the
 generated `<novainfra/core/build_config.h>` and in the inline ABI namespace (for example
-`novainfra::v0_2_notid`). Code built against a differently configured NovaInfra fails to link
+`novainfra::v0_3_notid`). Code built against a differently configured NovaInfra fails to link
 instead of misbehaving:
 
 | Option | Default | Description |
@@ -282,7 +295,7 @@ instead of misbehaving:
 | `NOVAINFRA_PREVENT_CHILD_FD` | `ON` | Open log files with `O_CLOEXEC` so `fork()`+`exec()` children do not inherit them |
 
 Shared builds (`BUILD_SHARED_LIBS=ON`) export only the public API (hidden visibility by
-default) and use versioned SONAMEs such as `libnovainfra_logger.so.0.2`.
+default) and use versioned SONAMEs such as `libnovainfra_logger.so.0.3`.
 
 ### Benchmarks
 
@@ -315,6 +328,9 @@ NovaInfra/
 │   ├── sqlite_pool/
 │   ├── event_bus/
 │   └── state_machine/
+├── examples/
+│   ├── combinations/
+│   └── novamonitor/
 ├── docs/
 ├── cmake/
 ├── tests/            # package / install integration tests

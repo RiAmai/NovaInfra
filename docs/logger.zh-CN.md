@@ -96,7 +96,7 @@ cmake --install build/linux-ninja-release
 应用项目通过 CMake package 链接 Logger：
 
 ```cmake
-find_package(NovaInfra CONFIG REQUIRED)
+find_package(NovaInfra 0.3 CONFIG REQUIRED COMPONENTS Logger)
 
 add_executable(my_app main.cpp)
 target_link_libraries(my_app PRIVATE NovaInfra::Logger)
@@ -114,7 +114,9 @@ target_link_libraries(my_app PRIVATE NovaInfra::Logger)
 `NovaInfra::Logger` 以 PUBLIC 方式链接 `fmt::fmt`（编译库，不再强制 header-only），并传递所需的
 include path 和线程库。如果构建 NovaInfra 时找到了已安装的 fmt（>= 10），使用方的
 `CMAKE_PREFIX_PATH` 中也要能找到同一个 fmt；如果是 NovaInfra 自己下载的 fmt，它会随 NovaInfra 一起
-安装。已经在用 fmt 或 spdlog 的项目可以共用同一份 fmt。
+安装。已经在用 fmt 或 spdlog 的项目可以共用同一份 fmt。安装包会核对 fmt 主版本是否与 Logger 的构建版本匹配。
+如果项目预先定义了 `fmt::fmt`，请通过目标属性 `VERSION` 或变量 `fmt_VERSION` 提供版本。
+建议先调用 `find_package(fmt CONFIG REQUIRED)`，并确保它找到的是匹配的版本。
 
 ## 快速开始
 

@@ -52,6 +52,7 @@ ThreadPool 依赖 `NovaInfra::Core` 和 C++ 线程库，不依赖 EventBus、Sta
 
 ```cpp
 #include <novainfra/thread_pool/thread_pool.h>
+#include <cassert>
 
 novainfra::threadpool::ThreadPoolOptions options;
 options.workerCount = 4;
@@ -79,7 +80,7 @@ assert(result.get() == 42);
 ```cpp
 int counter = 0;
 pool.submit([](int value) { return value + 1; }, counter);  // 复制 counter
-pool.submit([](int &value) { ++value; }, std::ref(counter)); // 显式引用
+pool.submit([](int &value) { ++value; }, std::ref(counter)).get(); // 显式引用
 // pool.submit([](int &value) { ++value; }, counter);       // 编译错误：需要 std::ref
 ```
 

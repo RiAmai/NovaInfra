@@ -64,7 +64,7 @@ cmake --build --preset build-linux-ninja-debug -j2
 Link the application against `NovaInfra::SqlitePool`:
 
 ```cmake
-find_package(NovaInfra CONFIG REQUIRED)
+find_package(NovaInfra 0.3 CONFIG REQUIRED COMPONENTS SqlitePool)
 target_link_libraries(my_app PRIVATE NovaInfra::SqlitePool)
 ```
 

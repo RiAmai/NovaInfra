@@ -57,7 +57,7 @@ Core 只依赖 C++17 标准库和 Linux 平台接口。上层模块可以直接�
 `NovaInfra::Core` 是接口库，安装时只复制头文件并导出 CMake target：
 
 ```cmake
-find_package(NovaInfra CONFIG REQUIRED)
+find_package(NovaInfra 0.3 CONFIG REQUIRED COMPONENTS Core)
 target_link_libraries(my_app PRIVATE NovaInfra::Core)
 ```
 

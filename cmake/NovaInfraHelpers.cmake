@@ -75,11 +75,10 @@ function(novainfra_configure_library target export_name)
 
     if(NOVAINFRA_INSTALL)
         install(TARGETS ${target}
-            EXPORT NovaInfraTargets
+            EXPORT NovaInfra${export_name}Targets
             ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
             LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-            INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         )
         install(FILES "${export_header}" DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/novainfra/${module}")
     endif()
@@ -89,6 +88,6 @@ endfunction()
 function(novainfra_configure_interface_library target export_name)
     set_target_properties(${target} PROPERTIES EXPORT_NAME ${export_name})
     if(NOVAINFRA_INSTALL)
-        install(TARGETS ${target} EXPORT NovaInfraTargets INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+        install(TARGETS ${target} EXPORT NovaInfra${export_name}Targets)
     endif()
 endfunction()

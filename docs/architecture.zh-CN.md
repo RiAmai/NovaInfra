@@ -60,6 +60,7 @@ graph TD
     Config[Config]
 
     Logger --> Core
+    Config --> Core
     Pool --> Core
     Bus --> Core
     SM --> Core
@@ -99,6 +100,8 @@ flowchart LR
 
 典型用法是：应用把输入转换为 typed event 交给 EventBus 发布，异步工作在 ThreadPool 上执行，StateMachine 处理状态变化，需要持久化的数据写入 SqlitePool，各阶段都通过 Logger 记录日志。这只是一种推荐组合，模块也可以单独使用。
 
+[NovaMonitor](novamonitor.zh-CN.md) 在应用层组合这些模块。主线程采样并驱动同步状态机，EventBus 通过注入的 ThreadPool 串行投递同一类型的采样事件。订阅者负责写入 SQLite。配置变更由主线程应用，模块之间无需添加依赖。
+
 ## 构建、安装和测试
 
 顶层 CMake 通过以下开关控制模块：
@@ -115,14 +118,14 @@ flowchart LR
 安装后，应用通过 `find_package(NovaInfra)` 获取导出的目标，可以用 `COMPONENTS` 只请求需要的模块：
 
 ```cmake
-find_package(NovaInfra 0.2 CONFIG REQUIRED COMPONENTS ThreadPool SqlitePool)
+find_package(NovaInfra 0.3 CONFIG REQUIRED COMPONENTS ThreadPool SqlitePool)
 target_link_libraries(my_app PRIVATE NovaInfra::ThreadPool NovaInfra::SqlitePool)
 ```
 
 ### 版本与 ABI
 
-- 版本遵循 SemVer。1.0 之前，每个 0.x 次版本都可能破坏 API/ABI：`find_package(NovaInfra 0.2)` 只接受 0.2.x，动态库 SONAME 为 `libnovainfra_<module>.so.0.2`。
-- 所有符号位于内联 ABI 命名空间中（例如 `novainfra::v0_2`）。会改变公共头文件代码的构建选项（`NOVAINFRA_NO_EXCEPTIONS`、`NOVAINFRA_NO_TLS`、`NOVAINFRA_NO_THREAD_ID` 等）记录在生成的 `<novainfra/core/build_config.h>` 中，并追加到 ABI 标签（例如 `novainfra::v0_2_notid`；`NOVAINFRA_PREVENT_CHILD_FD` 默认开启，关闭时追加 `_inheritfd`）。混用不同配置会在链接阶段报错。代码仍然写 `novainfra::log::Logger`。
+- 版本遵循 SemVer。1.0 之前，每个 0.x 次版本都可能破坏 API/ABI：`find_package(NovaInfra 0.3)` 只接受 0.3.x，动态库 SONAME 为 `libnovainfra_<module>.so.0.3`。
+- 所有符号位于内联 ABI 命名空间中（例如 `novainfra::v0_3`）。会改变公共头文件代码的构建选项（`NOVAINFRA_NO_EXCEPTIONS`、`NOVAINFRA_NO_TLS`、`NOVAINFRA_NO_THREAD_ID` 等）记录在生成的 `<novainfra/core/build_config.h>` 中，并追加到 ABI 标签（例如 `novainfra::v0_3_notid`；`NOVAINFRA_PREVENT_CHILD_FD` 默认开启，关闭时追加 `_inheritfd`）。混用不同配置会在链接阶段报错。代码仍然写 `novainfra::log::Logger`。
 - 动态库默认隐藏符号，只导出标注了 `NOVAINFRA_<MODULE>_API` 的公共 API；fmt、toml++ 等依赖的符号不会导出。
 - Sanitizer、`-Werror` 等标志只作用于 NovaInfra 自身的构建，不会通过导出的 target 传给使用方。
 

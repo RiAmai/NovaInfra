@@ -63,11 +63,17 @@ StateMachine；应用可以在事件回调里调用这些模块，组合关系�
 #include <novainfra/event_bus/event_bus.h>
 
 struct UserCreated { int id = 0; };
-novainfra::eventbus::EventBus bus;
-auto subscription = bus.subscribe<UserCreated>([](const UserCreated &event) {
-    // This runs on the publishing thread.
-});
-auto report = bus.publish(UserCreated{7});
+
+int main()
+{
+    novainfra::eventbus::EventBus bus;
+    int received = 0;
+    auto subscription = bus.subscribe<UserCreated>([&received](const UserCreated &event) {
+        received = event.id;
+    });
+    auto report = bus.publish(UserCreated{7});
+    return report.delivered == 1 && received == 7 ? 0 : 1;
+}
 ```
 
 订阅句柄是只能移动的 RAII 对象，析构或调用 `cancel()` 都会取消订阅。发布时按注册顺序执行订阅快照，
@@ -95,16 +101,29 @@ private:
 ## 异步发布和背压
 
 ```cpp
-novainfra::threadpool::ThreadPool pool({4, 1024, {}});
-novainfra::eventbus::EventBusOptions options;
-options.queueCapacity = 256;
-options.executor = [&pool](novainfra::eventbus::EventTask task) {
-    return pool.tryPost(std::move(task));
-};
-novainfra::eventbus::EventBus bus(options);
+#include <novainfra/event_bus/event_bus.h>
+#include <novainfra/thread_pool/thread_pool.h>
+#include <utility>
 
-auto status = bus.publishAsync(UserCreated{8});
-auto immediate = bus.tryPublishAsync(UserCreated{9});
+struct UserCreated { int id = 0; };
+
+int main()
+{
+    using namespace novainfra::eventbus;
+    novainfra::threadpool::ThreadPool pool({4, 1024, {}, {}});
+    EventBusOptions options;
+    options.queueCapacity = 256;
+    options.executor = [&pool](EventTask task) { return pool.tryPost(std::move(task)); };
+    EventBus bus(options);
+    auto subscription = bus.subscribe<UserCreated>([](const UserCreated &) {});
+
+    auto status = bus.publishAsync(UserCreated{8});
+    auto immediate = bus.tryPublishAsync(UserCreated{9});
+    bus.shutdown(ShutdownMode::DRAIN);
+    pool.shutdown();
+    return status == AsyncPublishStatus::ACCEPTED && immediate == AsyncPublishStatus::ACCEPTED &&
+           bus.stats().delivered == 2 ? 0 : 1;
+}
 ```
 
 队列容量统计所有待处理事件，不包含正在执行的回调。`QueueFullPolicy` 默认为 `REJECT`：队列满时立即返回

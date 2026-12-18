@@ -70,11 +70,17 @@ event callbacks, and it owns and manages how they are combined.
 #include <novainfra/event_bus/event_bus.h>
 
 struct UserCreated { int id = 0; };
-novainfra::eventbus::EventBus bus;
-auto subscription = bus.subscribe<UserCreated>([](const UserCreated &event) {
-    // This runs on the publishing thread.
-});
-auto report = bus.publish(UserCreated{7});
+
+int main()
+{
+    novainfra::eventbus::EventBus bus;
+    int received = 0;
+    auto subscription = bus.subscribe<UserCreated>([&received](const UserCreated &event) {
+        received = event.id;
+    });
+    auto report = bus.publish(UserCreated{7});
+    return report.delivered == 1 && received == 7 ? 0 : 1;
+}
 ```
 
 The subscription handle is a move-only RAII object; destroying it or calling `cancel()` unsubscribes.
@@ -105,16 +111,29 @@ keeps the internal state alive and finishes running the existing subscriber snap
 ## Asynchronous publishing and backpressure
 
 ```cpp
-novainfra::threadpool::ThreadPool pool({4, 1024, {}});
-novainfra::eventbus::EventBusOptions options;
-options.queueCapacity = 256;
-options.executor = [&pool](novainfra::eventbus::EventTask task) {
-    return pool.tryPost(std::move(task));
-};
-novainfra::eventbus::EventBus bus(options);
+#include <novainfra/event_bus/event_bus.h>
+#include <novainfra/thread_pool/thread_pool.h>
+#include <utility>
 
-auto status = bus.publishAsync(UserCreated{8});
-auto immediate = bus.tryPublishAsync(UserCreated{9});
+struct UserCreated { int id = 0; };
+
+int main()
+{
+    using namespace novainfra::eventbus;
+    novainfra::threadpool::ThreadPool pool({4, 1024, {}, {}});
+    EventBusOptions options;
+    options.queueCapacity = 256;
+    options.executor = [&pool](EventTask task) { return pool.tryPost(std::move(task)); };
+    EventBus bus(options);
+    auto subscription = bus.subscribe<UserCreated>([](const UserCreated &) {});
+
+    auto status = bus.publishAsync(UserCreated{8});
+    auto immediate = bus.tryPublishAsync(UserCreated{9});
+    bus.shutdown(ShutdownMode::DRAIN);
+    pool.shutdown();
+    return status == AsyncPublishStatus::ACCEPTED && immediate == AsyncPublishStatus::ACCEPTED &&
+           bus.stats().delivered == 2 ? 0 : 1;
+}
 ```
 
 The queue capacity counts all pending events, not callbacks that are running. `QueueFullPolicy`

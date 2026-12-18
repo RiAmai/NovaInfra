@@ -1,6 +1,16 @@
-# Integration tests for the installed package and for add_subdirectory()
-# consumption. They run the real `cmake --install` + `find_package()` flow, so
-# broken package config files fail CI instead of failing downstream teams.
+if(TARGET NovaInfra::ThreadPool AND TARGET NovaInfra::EventBus)
+    novainfra_enable_warnings()
+    add_executable(novainfra_pool_bus_tests pool_bus_tests.cpp)
+    target_link_libraries(novainfra_pool_bus_tests PRIVATE
+        NovaInfra::ThreadPool NovaInfra::EventBus GTest::gtest_main)
+    gtest_discover_tests(novainfra_pool_bus_tests DISCOVERY_MODE PRE_TEST)
+endif()
+
+if(NOT NOVAINFRA_INSTALL)
+    return()
+endif()
+
+# Installed package tests exercise the same discovery path as external applications.
 
 set(_novainfra_pkg_dir "${CMAKE_CURRENT_BINARY_DIR}/package")
 set(_novainfra_pkg_prefix "${_novainfra_pkg_dir}/prefix")
@@ -21,9 +31,12 @@ string(REPLACE ";" "$<SEMICOLON>" _novainfra_consumer_prefix_path "${_novainfra_
 string(REPLACE ";" " " _novainfra_consumer_flags "${NOVAINFRA_SANITIZER_FLAGS}")
 
 # Consumers: all components, then a single component through COMPONENTS.
-set(_novainfra_consumer_variants "all:")
+set(_novainfra_consumer_variants "all:" "core_only:Core")
 if("Logger" IN_LIST NOVAINFRA_BUILT_COMPONENTS)
     list(APPEND _novainfra_consumer_variants "logger:Logger")
+endif()
+if("SqlitePool" IN_LIST NOVAINFRA_BUILT_COMPONENTS)
+    list(APPEND _novainfra_consumer_variants "sqlite:SqlitePool")
 endif()
 if("ThreadPool" IN_LIST NOVAINFRA_BUILT_COMPONENTS AND "EventBus" IN_LIST NOVAINFRA_BUILT_COMPONENTS)
     list(APPEND _novainfra_consumer_variants "pool_bus:ThreadPool|EventBus")
@@ -39,6 +52,7 @@ foreach(_variant IN LISTS _novainfra_consumer_variants)
         string(REPLACE "|" ";" _components "${_components}")
     endif()
 
+    string(REPLACE ";" "$<SEMICOLON>" _components "${_components}")
     add_test(NAME Package.Consumer.${_name}
         COMMAND "${CMAKE_CTEST_COMMAND}"
             --build-and-test
@@ -53,27 +67,49 @@ foreach(_variant IN LISTS _novainfra_consumer_variants)
                 "-DCMAKE_EXE_LINKER_FLAGS=${_novainfra_consumer_flags}"
                 "-DNOVAINFRA_EXPECTED_VERSION=${PROJECT_VERSION}"
                 "-DNOVAINFRA_CONSUMER_COMPONENTS=${_components}"
+                "-DNOVAINFRA_ISOLATE_DEPENDENCIES=$<STREQUAL:${_name},core_only>"
             --test-command consumer
     )
     set_tests_properties(Package.Consumer.${_name} PROPERTIES FIXTURES_REQUIRED novainfra_installed)
 endforeach()
 
-# Requesting a component that does not exist must fail find_package().
-add_test(NAME Package.MissingComponentFails
-    COMMAND "${CMAKE_CTEST_COMMAND}"
-        --build-and-test
-        "${CMAKE_CURRENT_SOURCE_DIR}/package_consumer"
-        "${_novainfra_pkg_dir}/consumer-missing"
-        --build-generator "${CMAKE_GENERATOR}"
-        --build-options
+function(novainfra_test_unavailable name component)
+    add_test(NAME Package.Unavailable.${name}
+        COMMAND "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/package_consumer"
+            -B "${_novainfra_pkg_dir}/unavailable-${name}" -G "${CMAKE_GENERATOR}"
             "-DCMAKE_PREFIX_PATH=${_novainfra_consumer_prefix_path}"
-            "-DNOVAINFRA_EXPECTED_VERSION=${PROJECT_VERSION}"
-            "-DNOVAINFRA_CONSUMER_COMPONENTS=DoesNotExist"
-)
-set_tests_properties(Package.MissingComponentFails PROPERTIES
-    FIXTURES_REQUIRED novainfra_installed
-    WILL_FAIL TRUE
-)
+            "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+            "-DNOVAINFRA_CONSUMER_COMPONENTS=${component}"
+            -DNOVAINFRA_EXPECT_UNAVAILABLE=ON ${ARGN})
+    set_tests_properties(Package.Unavailable.${name} PROPERTIES FIXTURES_REQUIRED novainfra_installed)
+endfunction()
+
+novainfra_test_unavailable(Missing DoesNotExist)
+novainfra_test_unavailable(OFF OFF)
+if("Logger" IN_LIST NOVAINFRA_BUILT_COMPONENTS)
+    # A second lookup must not mask a preloaded target from another fmt ABI.
+    novainfra_test_unavailable(Logger Logger -Dfmt_VERSION=9.1.0)
+    math(EXPR _other_fmt_major "${NOVAINFRA_FMT_MAJOR} + 1")
+    novainfra_test_unavailable(LoggerAbi Logger "-DNOVAINFRA_TEST_FMT_TARGET_VERSION=${_other_fmt_major}.0.0")
+endif()
+
+# Run an independent pair even if the optional Logger and SQLite providers are missing.
+if(TARGET NovaInfra::ThreadPool AND TARGET NovaInfra::EventBus AND NOT NOVAINFRA_NO_EXCEPTIONS)
+    add_test(NAME Package.CombinationsIsolated
+        COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test
+            "${PROJECT_SOURCE_DIR}/examples/combinations" "${_novainfra_pkg_dir}/combinations-isolated"
+            --build-generator "${CMAKE_GENERATOR}"
+            --build-target combination_pool_bus
+            --build-options
+                "-DCMAKE_PREFIX_PATH=${_novainfra_consumer_prefix_path}"
+                "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+                "-DCMAKE_CXX_FLAGS=${_novainfra_consumer_flags}"
+                -DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON
+                -DCMAKE_DISABLE_FIND_PACKAGE_SQLite3=ON
+                -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON
+            --test-command combination_pool_bus)
+    set_tests_properties(Package.CombinationsIsolated PROPERTIES FIXTURES_REQUIRED novainfra_installed)
+endif()
 
 # Installed headers must not leak generic top-level directories or a
 # <boost/...> / <sqlite3.h> / <fmt/...> owned by someone else.

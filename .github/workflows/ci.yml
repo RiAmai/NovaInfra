@@ -54,6 +54,20 @@ jobs:
       - name: Test
         run: ctest --preset test-${{ matrix.preset }}
 
+      - name: Build and test standalone projects against the installation
+        run: |
+          prefix="$PWD/build/prefix"
+          cmake --install build/${{ matrix.preset }} --prefix "$prefix"
+          case "${{ matrix.preset }}" in
+            linux-ninja-asan) export CXXFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" ;;
+            linux-ninja-tsan) export CXXFLAGS="-fsanitize=thread -fno-omit-frame-pointer" ;;
+          esac
+          for project in combinations novamonitor; do
+            cmake -S "examples/$project" -B "build/$project" -G Ninja -DCMAKE_PREFIX_PATH="$prefix"
+            cmake --build "build/$project"
+            ctest --test-dir "build/$project" --no-tests=error --output-on-failure
+          done
+
   offline:
     name: offline build (system packages, no downloads)
     runs-on: ubuntu-24.04
@@ -64,17 +78,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build libsqlite3-dev pkg-config libgtest-dev
-          # Ubuntu 24.04's fmt (9.1) is older than NovaInfra's minimum and it
-          # ships no toml++ package, so install the pinned releases.
+            ninja-build libsqlite3-dev pkg-config libgtest-dev libtomlplusplus-dev
+          # Install the pinned fmt because the distribution version is below the minimum.
           git clone --depth 1 --branch 12.2.0 https://github.com/fmtlib/fmt.git /tmp/fmt
           cmake -S /tmp/fmt -B /tmp/fmt/build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/deps \
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DFMT_TEST=OFF -DFMT_DOC=OFF
           cmake --build /tmp/fmt/build
           cmake --install /tmp/fmt/build
-          git clone --depth 1 --branch v3.4.0 https://github.com/marzer/tomlplusplus.git /tmp/tomlplusplus
-          cmake -S /tmp/tomlplusplus -B /tmp/tomlplusplus/build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/deps
-          cmake --install /tmp/tomlplusplus/build
 
       - name: Configure
         run: cmake --preset linux-ninja-offline -DCMAKE_PREFIX_PATH=/opt/deps
