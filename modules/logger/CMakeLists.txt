@@ -28,6 +28,11 @@ if(NOVAINFRA_NO_EXCEPTIONS)
     target_compile_definitions(novainfra_logger PRIVATE FMT_USE_EXCEPTIONS=0)
 endif()
 
+# The executable's RUNPATH does not cover Logger's own dependency on fmt.
+if(NOVAINFRA_INSTALL_SHARED_FMT)
+    set_property(TARGET novainfra_logger APPEND PROPERTY INSTALL_RPATH "$ORIGIN")
+endif()
+
 novainfra_configure_library(novainfra_logger Logger)
 novainfra_install_headers()
 

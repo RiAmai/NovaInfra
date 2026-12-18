@@ -93,22 +93,33 @@ if("Logger" IN_LIST NOVAINFRA_BUILT_COMPONENTS)
     novainfra_test_unavailable(LoggerAbi Logger "-DNOVAINFRA_TEST_FMT_TARGET_VERSION=${_other_fmt_major}.0.0")
 endif()
 
-# Run an independent pair even if the optional Logger and SQLite providers are missing.
-if(TARGET NovaInfra::ThreadPool AND TARGET NovaInfra::EventBus AND NOT NOVAINFRA_NO_EXCEPTIONS)
-    add_test(NAME Package.CombinationsIsolated
+function(novainfra_test_combination name target)
+    add_test(NAME Package.${name}
         COMMAND "${CMAKE_CTEST_COMMAND}" --build-and-test
-            "${PROJECT_SOURCE_DIR}/examples/combinations" "${_novainfra_pkg_dir}/combinations-isolated"
+            "${PROJECT_SOURCE_DIR}/examples/combinations" "${_novainfra_pkg_dir}/${target}"
             --build-generator "${CMAKE_GENERATOR}"
-            --build-target combination_pool_bus
+            --build-target ${target}
             --build-options
                 "-DCMAKE_PREFIX_PATH=${_novainfra_consumer_prefix_path}"
                 "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
                 "-DCMAKE_CXX_FLAGS=${_novainfra_consumer_flags}"
-                -DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON
-                -DCMAKE_DISABLE_FIND_PACKAGE_SQLite3=ON
-                -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON
-            --test-command combination_pool_bus)
-    set_tests_properties(Package.CombinationsIsolated PROPERTIES FIXTURES_REQUIRED novainfra_installed)
+                ${ARGN}
+            --test-command ${target})
+    set_tests_properties(Package.${name} PROPERTIES FIXTURES_REQUIRED novainfra_installed)
+endfunction()
+
+# Run an independent pair even if the optional Logger and SQLite providers are missing.
+if(TARGET NovaInfra::ThreadPool AND TARGET NovaInfra::EventBus AND NOT NOVAINFRA_NO_EXCEPTIONS)
+    novainfra_test_combination(CombinationsIsolated combination_pool_bus
+        -DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON
+        -DCMAKE_DISABLE_FIND_PACKAGE_SQLite3=ON
+        -DCMAKE_DISABLE_FIND_PACKAGE_PkgConfig=ON)
+endif()
+
+# The executable does not call fmt directly. Logger must resolve it on its own.
+if(NOVAINFRA_INSTALL_SHARED_FMT AND TARGET NovaInfra::Config AND NOT NOVAINFRA_NO_EXCEPTIONS)
+    novainfra_test_combination(ConfigLoggerAsNeeded combination_config_logger
+        -DCMAKE_EXE_LINKER_FLAGS=-Wl,--as-needed)
 endif()
 
 # Installed headers must not leak generic top-level directories or a

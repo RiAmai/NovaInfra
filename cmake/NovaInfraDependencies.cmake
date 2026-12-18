@@ -59,7 +59,10 @@ function(novainfra_require_fmt)
         )
         FetchContent_MakeAvailable(fmt)
 
-        if(TARGET fmt AND NOT BUILD_SHARED_LIBS)
+        get_target_property(_fmt_imported fmt::fmt IMPORTED)
+        if(NOT _fmt_imported AND BUILD_SHARED_LIBS AND NOVAINFRA_INSTALL)
+            set(NOVAINFRA_INSTALL_SHARED_FMT ON PARENT_SCOPE)
+        elseif(TARGET fmt AND NOT BUILD_SHARED_LIBS)
             # Keep a static fmt's symbols out of NovaInfra's shared objects.
             set_target_properties(fmt PROPERTIES
                 CXX_VISIBILITY_PRESET hidden
